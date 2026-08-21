@@ -4563,6 +4563,7 @@ function _sleep_score_points() {
     points: _sleep_nights_sorted().map(s => ({ date: s.date, avg: s.score, max: s.score })),
     unit: 'Score',
     single: true,
+    straight: true,
   };
 }
 
@@ -5381,11 +5382,19 @@ function _step_path(px, key) {
     : `M${p.x.toFixed(1)},${p[key].toFixed(1)}`).join(' ');
 }
 
+// Straight point-to-point path. Steps suit a value that holds until it is
+// changed (a working weight); a nightly rating is better read as a direct
+// trend between the nights.
+function _line_path(px, key) {
+  return px.map((p, i) =>
+    `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p[key].toFixed(1)}`).join(' ');
+}
+
 // Line chart for a points-result {points:[{date,avg,max}], unit, single}.
 // x_range (optional {min,max} dates) fixes the time axis — e.g. the full
 // workout history — instead of auto-fitting to the data points.
 function render_line_chart(el, res, label, x_range) {
-  const { unit, single } = res;
+  const { unit, single, straight } = res;
   // Drop points outside a custom window (a full-range x_range keeps them all).
   const pts = x_range
     ? res.points.filter(p => p.date >= x_range.min && p.date <= x_range.max)
@@ -5431,8 +5440,9 @@ function render_line_chart(el, res, label, x_range) {
     ? `<text x="${p.x}" y="${top + ih + 22}" text-anchor="middle" class="ana-tick">${fmt_d(p.date)}</text>`
     : '').join('');
 
+  const path_of = straight ? _line_path : _step_path;
   const line = (key, color) => px.length > 1
-    ? `<path d="${_step_path(px, key)}" fill="none" stroke="${color}"
+    ? `<path d="${path_of(px, key)}" fill="none" stroke="${color}"
              stroke-width="2" stroke-linecap="round" stroke-dasharray="2 7"/>` : '';
   const dots = (key, color) => px.map(p =>
     `<circle cx="${p.x}" cy="${p[key]}" r="4.5" fill="${color}"
