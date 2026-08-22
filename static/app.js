@@ -54,11 +54,13 @@ function fmt_hold_times(dur_json) {
 
 // Weight: "100.0 kg (220.5 lbs)"  or  "BW"; per-hand weights marked "je Hand"
 function fmt_weight(wkg_json, wlbs_json, per_hand = false) {
-  if (!wkg_json) return 'BW';
+  // "pro Seite" describes how the exercise is performed, so it applies just as
+  // much to a bodyweight or isometric entry as to a loaded one.
+  const hand  = per_hand ? ' <small>pro Seite</small>' : '';
+  if (!wkg_json) return 'BW' + hand;
   const kg  = JSON.parse(wkg_json);
   const lbs = wlbs_json ? JSON.parse(wlbs_json) : null;
   const kg_s  = [...new Set(kg)].length  === 1 ? String(kg[0])  : kg.join(', ');
-  const hand  = per_hand ? ' <small>pro Seite</small>' : '';
   if (lbs) {
     const lbs_s = [...new Set(lbs)].length === 1 ? String(lbs[0]) : lbs.join(', ');
     return `${kg_s}&thinsp;kg (${lbs_s}&thinsp;lbs)${hand}`;
@@ -1910,8 +1912,8 @@ async function copy_export_text() {
 
 // Weight cell for a plan row, mirroring fmt_weight() in the workout table.
 function _plan_weight_html(i) {
-  if (!i.weight_str) return 'BW';
   const hand = _is_per_hand(i.exercise_name) ? ' <small>pro Seite</small>' : '';
+  if (!i.weight_str) return 'BW' + hand;
   return `${esc(i.weight_str)}&thinsp;${esc(i.weight_unit || 'kg')}${hand}`;
 }
 
