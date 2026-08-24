@@ -2546,8 +2546,9 @@ function render_recipes() {
       <td>${r_nut(tc)}g</td>
       <td>${r_nut(tf)}g</td>
       <td class="row-actions">
-        <button class="outline secondary" onclick="open_edit_recipe(${r.id})">&#9998;</button>
-        <button class="outline contrast"  onclick="del_recipe(${r.id})">&#10005;</button>
+        <button class="outline secondary" title="Kopieren"   onclick="copy_recipe(${r.id})">&#10064;</button>
+        <button class="outline secondary" title="Bearbeiten" onclick="open_edit_recipe(${r.id})">&#9998;</button>
+        <button class="outline contrast"  title="Löschen"    onclick="del_recipe(${r.id})">&#10005;</button>
       </td>
     </tr>${detail_rows}`;
   }).join('');
@@ -2756,6 +2757,55 @@ async function open_edit_recipe(recipe_id) {
   const r = recipes.find(x => x.id === recipe_id);
   if (!r) return;
   open_modal('Rezept bearbeiten', _recipe_modal_body(r), null);
+}
+
+// A recipe has no date to copy it to, so the copy is identified by its name —
+// duplicate it under a new one to build a variant without touching the original.
+function copy_recipe(recipe_id) {
+  const r = recipes.find(x => x.id === recipe_id);
+  if (!r) return;
+  open_modal('Rezept kopieren', `
+    <label>Name der Kopie
+      <input type="text" id="copy-recipe-name" value="${esc(r.name)} (Kopie)" required>
+    </label>
+    <small style="color:var(--pico-muted-color)">
+      Kopiert ${r.items.length} Zutat${r.items.length === 1 ? '' : 'en'}${r.portions ? ` und ${+r.portions} Portion(en)` : ''}.
+      Das Original bleibt unverändert.
+    </small>
+    <div class="form-footer">
+      <button type="button" class="secondary outline" onclick="close_modal()">Abbrechen</button>
+      <button type="button" onclick="do_copy_recipe(${r.id})">Kopieren</button>
+    </div>
+  `);
+}
+
+async function do_copy_recipe(recipe_id) {
+  const r = recipes.find(x => x.id === recipe_id);
+  if (!r) return;
+  const name = document.getElementById('copy-recipe-name').value.trim();
+  if (!name) { alert('Bitte einen Namen für die Kopie eingeben.'); return; }
+  close_modal();
+  try {
+    await api('POST', '/api/recipes', {
+      name,
+      portions: r.portions ?? null,
+      // Carry every field, so one-time ingredients keep their own macros
+      // instead of silently resolving against the catalog.
+      items: r.items.map(i => ({
+        food_name:    i.food_name,
+        amount_grams: i.amount_grams,
+        amount_units: i.amount_units ?? null,
+        unit_name:    i.unit_name || null,
+        kcal:         i.kcal ?? null,
+        protein_g:    i.protein_g ?? null,
+        carbs_g:      i.carbs_g ?? null,
+        fat_g:        i.fat_g ?? null,
+      })),
+    });
+    await load_recipes();
+  } catch (err) {
+    alert('Fehler beim Kopieren: ' + err.message);
+  }
 }
 
 async function del_recipe(recipe_id) {
