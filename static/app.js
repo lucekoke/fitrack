@@ -5323,7 +5323,7 @@ function _render_sleep_overview(el, res, empty_msg, x_range = null) {
   let d0 = Math.floor(Math.min(...bars.map(b => b.bed)) / 60) * 60;
   let d1 = Math.ceil(Math.max(...bars.map(b => b.up)) / 60) * 60;
   if (d1 - d0 < 60) d1 = d0 + 60;
-  const Y = off => top + ((off - d0) / (d1 - d0)) * ih;   // earlier at the top
+  const Y = off => top + ih - ((off - d0) / (d1 - d0)) * ih;   // time rises upward
 
   // A horizontal line on every full hour; midnight is drawn heavier but stays
   // a background gridline.
@@ -5373,17 +5373,19 @@ function _render_sleep_overview(el, res, empty_msg, x_range = null) {
     const x    = Math.max(left, Math.min(cx - bw / 2, left + iw - bw)).toFixed(1);
     const rgb  = _sleep_score_rgb(b.score);
     const fill = `rgb(${rgb.join(',')})`;
-    const y_bed = Y(b.bed), y_up = Y(b.up);
-    const y_as  = Y(b.asleep), y_aw = Y(b.awake);
+    // The axis rises with time, so the later end is the smaller y.
+    const span = (a, z) => ({ y: Math.min(Y(a), Y(z)), h: Math.max(Math.abs(Y(z) - Y(a)), 1) });
+    const bed_r   = span(b.bed, b.up);
+    const sleep_r = span(b.asleep, b.awake);
     const title = `<title>${esc(b.title)}</title>`;
     const lbl = show_lbl(i)
       ? `<text x="${cx.toFixed(1)}" y="${top + ih + 22}" text-anchor="middle" class="ana-tick">${esc(time_axis ? fmt_d(b.date) : b.label)}</text>` : '';
     return `
-      <rect x="${x}" y="${y_bed.toFixed(1)}" width="${bw.toFixed(1)}"
-            height="${Math.max(y_up - y_bed, 1).toFixed(1)}"
+      <rect x="${x}" y="${bed_r.y.toFixed(1)}" width="${bw.toFixed(1)}"
+            height="${bed_r.h.toFixed(1)}"
             fill="${fill}" fill-opacity="0.3" rx="2">${title}</rect>
-      <rect x="${x}" y="${y_as.toFixed(1)}" width="${bw.toFixed(1)}"
-            height="${Math.max(y_aw - y_as, 1).toFixed(1)}"
+      <rect x="${x}" y="${sleep_r.y.toFixed(1)}" width="${bw.toFixed(1)}"
+            height="${sleep_r.h.toFixed(1)}"
             fill="${fill}" rx="2">${title}</rect>${lbl}`;
   }).join('');
 
