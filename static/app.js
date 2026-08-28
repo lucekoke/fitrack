@@ -4631,21 +4631,61 @@ function _sleep_metric_bars(metric) {
   return { bars, unit: cfg.unit };
 }
 
-// Both durations per night, drawn as two bars side by side.
-function _sleep_pair_bars() {
+// Clock time as minutes since noon, so an evening→morning night is one
+// increasing interval instead of wrapping past midnight.
+function _mins_since_noon(hm) {
+  return ((_hm_to_min(hm) - 720) + 1440) % 1440;
+}
+
+// …and back, for the axis labels.
+function _noon_offset_to_clock(off) {
+  const m = (Math.round(off) + 720) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+// Sleep score on a colour ramp: dark red (0) → orange → yellow → light green
+// → dark green (10).
+const _SLEEP_SCORE_STOPS = [
+  [0,   [153,  27,  27]],
+  [2.5, [194,  65,  12]],
+  [5,   [234, 179,   8]],
+  [7.5, [132, 204,  22]],
+  [10,  [ 21, 128,  61]],
+];
+
+function _sleep_score_rgb(score) {
+  const v = Math.max(0, Math.min(10, Number(score) || 0));
+  for (let i = 1; i < _SLEEP_SCORE_STOPS.length; i++) {
+    const [x0, c0] = _SLEEP_SCORE_STOPS[i - 1], [x1, c1] = _SLEEP_SCORE_STOPS[i];
+    if (v <= x1) {
+      const t = (v - x0) / (x1 - x0);
+      return c0.map((ch, k) => Math.round(ch + (c1[k] - ch) * t));
+    }
+  }
+  return _SLEEP_SCORE_STOPS[_SLEEP_SCORE_STOPS.length - 1][1];
+}
+
+// One night per bar, placed at the clock times it actually spans: the full
+// time in bed, with the stretch actually asleep drawn solid inside it.
+function _sleep_overview() {
   if (!sleep_log.length) return null;
   const bars = _sleep_nights_sorted().map(s => {
-    const st = _sleep_stats(s);
-    const slept = _h(st.slept), in_bed = _h(st.in_bed);
-    return { label: _sleep_bar_label(s.date), date: s.date, values: [slept, in_bed],
-             title: `${fmt_de(s.date)}: ${slept} h Schlaf, ${in_bed} h im Bett` };
+    const bed = _mins_since_noon(s.bed_time);
+    let   up  = _mins_since_noon(s.up_time);
+    if (up <= bed) up += 1440;                       // ran past the next noon
+    let asleep = _mins_since_noon(s.asleep_time || s.bed_time);
+    let awake  = _mins_since_noon(s.awake_time  || s.up_time);
+    if (asleep < bed) asleep += 1440;
+    if (awake <= asleep) awake += 1440;
+    const slept = `${s.asleep_time || s.bed_time}–${s.awake_time || s.up_time}`;
+    return {
+      date: s.date, label: _sleep_bar_label(s.date), score: s.score,
+      bed, up, asleep: Math.min(asleep, up), awake: Math.min(awake, up),
+      title: `${fmt_de(s.date)}: im Bett ${s.bed_time}–${s.up_time}, `
+           + `Schlaf ${slept}, Score ${s.score}`,
+    };
   });
-  return {
-    bars,
-    series: [{ label: 'Schlafdauer', color: ANA_PALETTE[0] },
-             { label: 'Zeit im Bett', color: ANA_PALETTE[2] }],
-    unit: 'h',
-  };
+  return { bars, unit: 'Uhrzeit' };
 }
 
 // Nutrition metrics for the Ernährung analysis type. `target` names the
@@ -4666,7 +4706,7 @@ const ANA_AREAS = {
                  ['carbs', 'Kohlenhydrate'], ['fat', 'Fett']],
   schlaf:       [['schlafdauer', 'Schlafdauer'], ['zeit_im_bett', 'Zeit im Bett'],
                  ['qualitaet', 'Schlafqualität'],
-                 ['dauer_bett', 'Schlafdauer + Zeit im Bett']],
+                 ['uebersicht', 'Schlafübersicht']],
   koerper:      [['gewicht', 'Körpergewicht']],
 };
 
@@ -4676,7 +4716,9 @@ function _ana_kinds(area, type) {
   if (area === 'aktivitaeten') return ANA_KINDS[type] || [];
   if (area === 'ernaehrung')   return [['balken', 'Balken pro Tag']];
   if (area === 'schlaf')
-    return type === 'qualitaet' ? [['verlauf', 'Verlauf']] : [['balken', 'Balken pro Nacht']];
+    return type === 'qualitaet'  ? [['verlauf', 'Verlauf']]
+         : type === 'uebersicht' ? [['zeitachse', 'Zeitachse']]
+         :                         [['balken', 'Balken pro Nacht']];
   return [['koerper', 'Verlauf']];
 }
 
@@ -4821,9 +4863,8 @@ function render_analysis() {
       cfg.label, 'Noch keine Ernährungsdaten vorhanden.', target, range);
   } else if (area === 'schlaf') {
     const empty = 'Noch keine Schlafdaten vorhanden.';
-    if (type === 'dauer_bett') {
-      _render_grouped_bars(el, _range_bars(_sleep_pair_bars()),
-        'Schlafdauer und Zeit im Bett', empty, range);
+    if (type === 'uebersicht') {
+      _render_sleep_overview(el, _range_bars(_sleep_overview()), empty, range);
     } else if (type === 'qualitaet') {
       render_line_chart(el, _sleep_score_points(), 'Schlafqualität', range);
     } else {
@@ -5265,41 +5306,53 @@ function _render_bars(el, res, caption, empty_msg, target = null, x_range = null
     </details>`;
 }
 
-// Grouped bars: several series per x slot, drawn side by side rather than
-// stacked, so two durations can be compared night by night.
-// res = { bars:[{label, date, values:[…], title}], series:[{label,color}], unit }
-function _render_grouped_bars(el, res, caption, empty_msg, x_range = null) {
+// Sleep overview: one floating bar per night on a clock-time axis, spanning
+// the hours actually spent in bed. The stretch really asleep is drawn solid
+// inside the translucent in-bed bar, so the gap between them is visible.
+// Both take their colour from that night's score.
+function _render_sleep_overview(el, res, empty_msg, x_range = null) {
   if (res === null) { el.innerHTML = `<p class="empty">${empty_msg}</p>`; return; }
-  const { bars, series, unit } = res;
+  const { bars } = res;
   if (!bars.length) { el.innerHTML = '<p class="empty">Keine Daten für diese Auswahl vorhanden.</p>'; return; }
 
   const { W, H, top, right, bottom, left } = _ANA;
   const iw = W - left - right, ih = H - top - bottom;
-  const ticks = _nice_ticks(0, Math.max(0, ...bars.flatMap(b => b.values)));
-  const y_max = ticks[ticks.length - 1] || 1;
-  const Y = v => top + ih - (v / y_max) * ih;
 
+  // Axis spans the earliest going-to-bed to the latest getting-up, widened to
+  // whole hours so the first and last gridline sit on the edges.
+  let d0 = Math.floor(Math.min(...bars.map(b => b.bed)) / 60) * 60;
+  let d1 = Math.ceil(Math.max(...bars.map(b => b.up)) / 60) * 60;
+  if (d1 - d0 < 60) d1 = d0 + 60;
+  const Y = off => top + ((off - d0) / (d1 - d0)) * ih;   // earlier at the top
+
+  // A horizontal line on every full hour; midnight is drawn heavier but stays
+  // a background gridline.
+  let grid = '';
+  for (let t = d0; t <= d1; t += 60) {
+    const y = Y(t).toFixed(1);
+    const midnight = ((t + 720) % 1440) === 0;
+    grid += `<line x1="${left}" y1="${y}" x2="${left + iw}" y2="${y}"
+                   stroke="var(--ana-grid)" stroke-width="${midnight ? 2.5 : 1}"/>
+             <text x="${left - 8}" y="${(Y(t) + 4).toFixed(1)}" text-anchor="end"
+                   class="ana-tick">${_noon_offset_to_clock(t)}</text>`;
+  }
+
+  // Same proportional date axis as the other bar charts.
   const n = bars.length;
-  const grid = ticks.map(v =>
-    `<line x1="${left}" y1="${Y(v)}" x2="${left + iw}" y2="${Y(v)}" stroke="var(--ana-grid)" stroke-width="1"/>
-     <text x="${left - 8}" y="${Y(v) + 4}" text-anchor="end" class="ana-tick">${v}</text>`).join('');
-
-  // Same proportional time axis as the single-series chart (see _render_bars).
   const time_axis = x_range && bars.every(b => b.date);
-  let center, group_w, show_lbl;
+  let center, bw, show_lbl;
   if (time_axis) {
     const t     = d => new Date(d + 'T00:00:00').getTime();
     const t_min = t(x_range.min), t_max = t(x_range.max);
     const span  = Math.max(t_max - t_min, 1);
-    const raw = b => left + ((t(b.date) - t_min) / span) * iw;
-    if (n === 1) { group_w = Math.min(64, iw * 0.3); center = () => left + iw / 2; }
+    const raw   = b => left + ((t(b.date) - t_min) / span) * iw;
+    if (n === 1) { bw = Math.min(64, iw * 0.3); center = () => left + iw / 2; }
     else {
       const xs = bars.map(raw).sort((a, b) => a - b);
       let gap = Infinity;
       for (let i = 1; i < xs.length; i++) gap = Math.min(gap, xs[i] - xs[i - 1]);
-      group_w = Math.max(6, Math.min(gap * 0.7, 56));
-      const pad = group_w;
-      const inner = Math.max(iw - 2 * pad, 1);
+      bw = Math.max(6, Math.min(gap * 0.7, 56));
+      const pad = bw, inner = Math.max(iw - 2 * pad, 1);
       center = b => left + pad + ((t(b.date) - t_min) / span) * inner;
     }
     const n_lbl = Math.min(6, n);
@@ -5308,49 +5361,64 @@ function _render_grouped_bars(el, res, caption, empty_msg, x_range = null) {
     show_lbl = i => lbl_ix.has(i);
   } else {
     const slot = iw / n;
-    group_w = Math.min(slot * 0.62, 64);
+    bw = Math.min(slot * 0.62, 64);
     center = (_b, i) => left + i * slot + slot / 2;
     const every = Math.ceil(n / 12);
     show_lbl = i => i % every === 0;
   }
   const fmt_d = d => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(2, 4)}`;
-  const bw = group_w / series.length;
 
   const svg_bars = bars.map((b, i) => {
-    const cx = center(b, i);
-    const x0 = Math.max(left, Math.min(cx - group_w / 2, left + iw - group_w));
-    const rects = series.map((s, si) => {
-      const v = b.values[si] || 0;
-      const y = Y(v);
-      return `<rect x="${(x0 + si * bw).toFixed(1)}" y="${y.toFixed(1)}"
-                    width="${Math.max(bw - 1, 1).toFixed(1)}" height="${(top + ih - y).toFixed(1)}"
-                    fill="${s.color}" rx="2"><title>${esc(b.title)}</title></rect>`;
-    }).join('');
+    const cx   = center(b, i);
+    const x    = Math.max(left, Math.min(cx - bw / 2, left + iw - bw)).toFixed(1);
+    const rgb  = _sleep_score_rgb(b.score);
+    const fill = `rgb(${rgb.join(',')})`;
+    const y_bed = Y(b.bed), y_up = Y(b.up);
+    const y_as  = Y(b.asleep), y_aw = Y(b.awake);
+    const title = `<title>${esc(b.title)}</title>`;
     const lbl = show_lbl(i)
       ? `<text x="${cx.toFixed(1)}" y="${top + ih + 22}" text-anchor="middle" class="ana-tick">${esc(time_axis ? fmt_d(b.date) : b.label)}</text>` : '';
-    return rects + lbl;
+    return `
+      <rect x="${x}" y="${y_bed.toFixed(1)}" width="${bw.toFixed(1)}"
+            height="${Math.max(y_up - y_bed, 1).toFixed(1)}"
+            fill="${fill}" fill-opacity="0.3" rx="2">${title}</rect>
+      <rect x="${x}" y="${y_as.toFixed(1)}" width="${bw.toFixed(1)}"
+            height="${Math.max(y_aw - y_as, 1).toFixed(1)}"
+            fill="${fill}" rx="2">${title}</rect>${lbl}`;
   }).join('');
 
-  const legend = `<div class="ana-legend">${series.map(s =>
-    `<span><i style="background:${s.color}"></i>${esc(s.label)} (${esc(unit)})</span>`).join('')}</div>`;
+  const ramp = _SLEEP_SCORE_STOPS
+    .map(([v, c]) => `rgb(${c.join(',')}) ${(v / 10) * 100}%`).join(', ');
+  const legend = `
+    <div class="ana-legend" style="align-items:center">
+      <span>Score
+        <i style="width:110px;height:10px;margin-left:.4rem;background:linear-gradient(to right, ${ramp})"></i>
+      </span>
+      <span style="color:var(--pico-muted-color)">0 = schlecht &middot; 10 = gut</span>
+      <span><i style="background:rgba(90,90,90,.3)"></i>Zeit im Bett</span>
+      <span><i style="background:rgb(90,90,90)"></i>geschlafen</span>
+    </div>`;
 
   el.innerHTML = `
-    <p class="chart-caption">${caption} &mdash; Einheit: <strong>${esc(unit)}</strong></p>
+    <p class="chart-caption">Schlafübersicht &mdash; Uhrzeit je Nacht</p>
     ${legend}
     <div class="chart-wrap">
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${caption}" style="width:100%;height:auto;display:block">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Schlafübersicht" style="width:100%;height:auto;display:block">
         <rect x="0" y="0" width="${W}" height="${H}" fill="var(--ana-surface)"/>
         ${grid}
-        <line x1="${left}" y1="${top + ih}" x2="${left + iw}" y2="${top + ih}" stroke="var(--ana-axis)" stroke-width="1"/>
         ${svg_bars}
       </svg>
     </div>
     <details style="margin-top:.75rem">
       <summary style="cursor:pointer;font-size:.9rem;color:var(--pico-muted-color)">Datentabelle</summary>
       <figure><table style="font-size:.85rem">
-        <thead><tr><th>Datum</th>${series.map(s => `<th>${esc(s.label)}</th>`).join('')}</tr></thead>
-        <tbody>${bars.map(b =>
-          `<tr><td>${b.date ? fmt_de(b.date) : esc(b.label)}</td>${b.values.map(v => `<td>${v}</td>`).join('')}</tr>`).join('')}</tbody>
+        <thead><tr><th>Nacht</th><th>Im Bett</th><th>Geschlafen</th><th>Score</th></tr></thead>
+        <tbody>${bars.map(b => `<tr>
+          <td>${fmt_de(b.date)}</td>
+          <td>${_noon_offset_to_clock(b.bed)}&ndash;${_noon_offset_to_clock(b.up)}</td>
+          <td>${_noon_offset_to_clock(b.asleep)}&ndash;${_noon_offset_to_clock(b.awake)}</td>
+          <td>${b.score}</td>
+        </tr>`).join('')}</tbody>
       </table></figure>
     </details>`;
 }
