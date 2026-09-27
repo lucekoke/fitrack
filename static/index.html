@@ -68,6 +68,12 @@
         <button class="subtab-btn"        data-meals-tab="recipes" onclick="switch_meals_tab(this)">Rezepte</button>
       </div>
       <div id="meals-subtab-diary">
+        <div class="diary-search">
+          <input type="search" id="diary-search" placeholder="Mahlzeit oder Zutat suchen …"
+                 aria-label="Tagebuch durchsuchen" oninput="on_diary_search(this.value)">
+          <button type="button" class="secondary outline" id="diary-search-clear" hidden
+                  onclick="clear_diary_search()">Suche beenden</button>
+        </div>
         <div id="meals-list"><p aria-busy="true">Lade...</p></div>
       </div>
       <div id="meals-subtab-foods" hidden>
@@ -183,6 +189,6 @@
     </article>
   </dialog>
 
-  <script src="/static/app.js?v=91"></script>
+  <script src="/static/app.js?v=92"></script>
 </body>
 </html>

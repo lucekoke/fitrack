@@ -11,6 +11,10 @@ let foods_db  = [];
 let recipes   = [];
 let exercise_catalog = [];
 let training_plans   = [];
+// While a workout's own exercise is being added/edited, its session is left out
+// of that exercise's history — seeing the entry you are editing listed as
+// "history" is confusing (it is the present, not the past).
+let _hist_skip_session = null;
 
 // ─── API helper ───────────────────────────────────────────────────────────
 async function api(method, url, body) {
@@ -423,7 +427,7 @@ function on_ex_name_change(input) {
 function _prefill_from_last_entry(input) {
   const form = input.closest('form');
   if (!form) return;
-  const last = _last_workout_entry(input.value);
+  const last = _last_workout_entry(input.value, _hist_skip_session);
   if (!last) return;
   const fill = (name, val) => {
     const f = form.querySelector(`[name="${name}"]`);
@@ -447,6 +451,7 @@ function update_exercise_history(name) {
   const clean = (name || '').trim().toLowerCase();
   const rows = [];
   for (const s of workouts) {                       // newest first already
+    if (_hist_skip_session != null && s.id === _hist_skip_session) continue;
     for (const ex of s.exercises) {
       if (ex.exercise_name.toLowerCase() !== clean) continue;
       rows.push(`<tr>
@@ -461,7 +466,9 @@ function update_exercise_history(name) {
          <thead><tr><th>Datum</th><th>Sätze×Reps</th><th>Gewicht</th></tr></thead>
          <tbody>${rows.slice(0, 10).join('')}</tbody>
        </table></figure>${rows.length > 10 ? `<small style="color:var(--pico-muted-color)">… und ${rows.length - 10} ältere</small>` : ''}`
-    : '<p style="color:var(--pico-muted-color);margin:0">Noch keine Einträge für diese Übung.</p>';
+    : `<p style="color:var(--pico-muted-color);margin:0">${_hist_skip_session != null
+          ? 'Keine früheren Einträge für diese Übung.'
+          : 'Noch keine Einträge für diese Übung.'}</p>`;
   // auto-open when there is history to see
   const box = document.getElementById('ex-history-box');
   if (box) box.open = rows.length > 0;
@@ -969,6 +976,7 @@ function _validate_set_lengths(sets, reps_str, weight_str) {
 
 async function open_add_exercise(session_id) {
   await ensure_exercises_loaded();
+  _hist_skip_session = session_id;
   open_modal('Übung hinzufügen', tpl_exercise(), async data => {
     _validate_set_lengths(data.sets, data.reps_str, data.weight_str);
     await api('POST', `/api/workouts/${session_id}/exercises`, data);
@@ -982,6 +990,7 @@ async function open_edit_exercise(exercise_id) {
   await ensure_exercises_loaded();
   const found = find_exercise(exercise_id);
   if (!found) return;
+  _hist_skip_session = found.session.id;
   open_modal('Übung bearbeiten', tpl_exercise(found.exercise), async data => {
     _validate_set_lengths(data.sets, data.reps_str, data.weight_str);
     await api('PUT', `/api/exercises/${exercise_id}`, data);
@@ -1728,6 +1737,7 @@ function _exercise_db_modal_body(e) {
 }
 
 function open_new_exercise_db() {
+  _hist_skip_session = null;
   open_modal('Neue Übung', _exercise_db_modal_body(null), null);
   update_exercise_history('');
 }
@@ -1735,6 +1745,7 @@ function open_new_exercise_db() {
 function open_edit_exercise_db(exercise_id) {
   const e = exercise_catalog.find(x => x.id === exercise_id);
   if (!e) return;
+  _hist_skip_session = null;
   open_modal('Übung bearbeiten', _exercise_db_modal_body(e), null);
   update_exercise_history(e.name);
 }
@@ -2065,10 +2076,11 @@ function move_plan_row(btn, dir) {
 }
 
 // Most recent logged sets/reps/weight for an exercise (newest workout wins).
-function _last_workout_entry(name) {
+function _last_workout_entry(name, skip_session = null) {
   const n = name.trim().toLowerCase();
   const sorted = [...workouts].sort((a, b) => b.date.localeCompare(a.date));
   for (const s of sorted) {
+    if (skip_session != null && s.id === skip_session) continue;
     for (const ex of s.exercises) {
       if (ex.exercise_name.toLowerCase() !== n) continue;
       const unit = pick_weight_unit(ex);
@@ -2304,8 +2316,115 @@ function _fmt_amount(v) {
   return Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10);
 }
 
+// ─── Tagebuch-Suche ───────────────────────────────────────────────────────
+let diary_query = '';
+
+// Umlauts are awkward to type, so "musli" should still find "Müsli" and
+// "protein" should find "Proteinpulver".
+function _norm_search(str) {
+  return (str || '').toLowerCase()
+    .replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .trim();
+}
+
+function on_diary_search(value) {
+  diary_query = value || '';
+  const btn = document.getElementById('diary-search-clear');
+  if (btn) btn.hidden = !diary_query.trim();
+  render_meals();
+}
+
+function clear_diary_search() {
+  const inp = document.getElementById('diary-search');
+  if (inp) inp.value = '';
+  on_diary_search('');
+}
+
+// Every meal whose name — or one of whose ingredients — matches the query.
+function _diary_search_hits(query) {
+  const q = _norm_search(query);
+  const hits = [];
+  for (const s of meals) {
+    const name_hit  = _norm_search(s.meal_name).includes(q);
+    const item_hits = s.items.filter(i => _norm_search(i.food_name).includes(q));
+    if (name_hit || item_hits.length) hits.push({ session: s, name_hit, item_hits });
+  }
+  hits.sort((a, b) => b.session.date.localeCompare(a.session.date));
+  return hits;
+}
+
+// Highlight the matching part of a name so it is obvious why a row is listed.
+function _mark_match(text, query) {
+  const q = _norm_search(query);
+  const i = q ? _norm_search(text).indexOf(q) : -1;
+  if (i < 0) return esc(text);
+  // _norm_search preserves length (ß→ss is the exception, so guard on it)
+  if (_norm_search(text).length !== text.length) return esc(text);
+  return `${esc(text.slice(0, i))}<mark>${esc(text.slice(i, i + q.length))}</mark>${esc(text.slice(i + q.length))}`;
+}
+
+// Search results: which days a meal or ingredient shows up on.
+function render_diary_search() {
+  const el = document.getElementById('meals-list');
+  const q  = diary_query.trim();
+  if (q.length < 2) {
+    el.innerHTML = '<p class="empty">Mindestens zwei Zeichen eingeben.</p>';
+    return;
+  }
+  const hits = _diary_search_hits(q);
+  if (!hits.length) {
+    el.innerHTML = `<p class="empty">Keine Treffer für „${esc(q)}".</p>`;
+    return;
+  }
+  const days = new Set(hits.map(h => h.session.date));
+  const rows = hits.map(h => {
+    const s = h.session;
+    const label = s.meal_name || (s.items[0] ? s.items[0].food_name : '–');
+    // What matched: the meal name, the ingredients, or both.
+    const matched = h.item_hits.length
+      ? h.item_hits.map(i => `${_mark_match(i.food_name, q)} <small style="color:var(--pico-muted-color)">${_item_amount_label(i)}</small>`).join('<br>')
+      : '<small style="color:var(--pico-muted-color)">(Mahlzeitname)</small>';
+    const kcal = h.item_hits.length
+      ? h.item_hits.reduce((a, i) => a + i.kcal, 0)
+      : s.items.reduce((a, i) => a + i.kcal, 0);
+    return `<tr>
+      <td style="white-space:nowrap">
+        <a href="#" onclick="jump_to_diary_day('${s.date}');return false">${fmt_de(s.date)}</a>
+      </td>
+      <td>${h.name_hit ? _mark_match(label, q) : esc(label)}</td>
+      <td>${matched}</td>
+      <td style="white-space:nowrap">${r_kcal(kcal)}&thinsp;kcal</td>
+      <td class="row-actions">
+        <button class="outline secondary" title="Bearbeiten" onclick="open_edit_meal(${s.id})">&#9998;</button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  el.innerHTML = `
+    <p style="color:var(--pico-muted-color)">
+      ${hits.length} Treffer für „${esc(q)}" an ${days.size} Tag${days.size === 1 ? '' : 'en'}
+      &mdash; letzter: <strong>${fmt_de(hits[0].session.date)}</strong>
+    </p>
+    <figure><table>
+      <thead><tr><th>Datum</th><th>Mahlzeit</th><th>Treffer</th><th>kcal</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></figure>`;
+}
+
+// Clicking a result date leaves the search and scrolls to that day.
+function jump_to_diary_day(date) {
+  clear_diary_search();
+  const card = document.getElementById(`day-${date}`);
+  if (!card) return;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  card.classList.add('day-flash');
+  setTimeout(() => card.classList.remove('day-flash'), 1600);
+}
+
 function render_meals() {
   const el = document.getElementById('meals-list');
+  if (diary_query.trim()) { render_diary_search(); return; }
   // Group by date, newest first — including days the user added without a meal.
   const by_date = {};
   for (const s of meals) (by_date[s.date] = by_date[s.date] || []).push(s);
@@ -2323,7 +2442,7 @@ function render_meals() {
     const dc = ss.reduce((a, s) => a + s.items.reduce((b, i) => b + i.carbs_g,   0), 0);
     const df = ss.reduce((a, s) => a + s.items.reduce((b, i) => b + i.fat_g,     0), 0);
     return `
-    <article>
+    <article id="day-${date}">
       <header>
         <div class="session-header">
           <strong>${fmt_de(date)}</strong>

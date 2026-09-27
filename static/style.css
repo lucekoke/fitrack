@@ -638,3 +638,30 @@ tr.meal-detail td, tr.recipe-detail td { font-size: .85rem; }
 }
 #pv-preview:hover { border-color: #b9b7ad; }
 #pv-preview[hidden] { display: none; }
+
+/* ── Tagebuch-Suche ─────────────────────────────────────────────────────── */
+.diary-search {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+.diary-search input[type="search"] { margin: 0; flex: 1; }
+.diary-search button { margin: 0; width: auto; white-space: nowrap; }
+.diary-search button[hidden] { display: none; }
+
+/* The matched substring inside a meal or ingredient name. */
+#meals-list mark {
+  background: var(--pico-mark-background-color, #fff2a8);
+  color: inherit;
+  padding: 0 .1em;
+  border-radius: 2px;
+}
+
+/* Brief cue on the day a search result jumped to, so it is findable in a long
+   diary without leaving a permanent highlight. */
+@keyframes day-flash-fade {
+  from { background: var(--pico-mark-background-color, #fff2a8); }
+  to   { background: transparent; }
+}
+.day-flash { animation: day-flash-fade 1.6s ease-out; }
