@@ -164,7 +164,41 @@ def init_db() -> None:
         _migrate_clear_stray_weight_unit(conn)
         _migrate_exercise_weight_unit(conn)
         _migrate_isometric_reps(conn)
+        _migrate_fix_duration_length(conn)
     log.debug("Database schema ready at %s", config.DB_PATH)
+
+
+def _migrate_fix_duration_length(conn: sqlite3.Connection) -> None:
+    """Resize hold-time arrays that carry more entries than the set count.
+
+    The edit form used to render a uniform array back as "30,30,30" instead of
+    "30". Dropping the entry to two sets then saved three seconds-values, and
+    the stale third stuck around.
+
+    Only arrays whose values are all identical are resized, so nothing is ever
+    lost; a genuine per-set list with differing values is left alone and
+    reported. Runs unconditionally rather than behind a marker — it is cheap
+    and lossless, so it keeps healing if anything slips through.
+    """
+    fixed = skipped = 0
+    for r in conn.execute(
+        "SELECT id, sets, duration_s FROM workout_exercises WHERE duration_s IS NOT NULL"
+    ).fetchall():
+        try:
+            vals = json.loads(r["duration_s"])
+        except (ValueError, TypeError):
+            continue
+        if not vals or len(vals) == r["sets"]:
+            continue
+        if len(set(vals)) == 1:
+            conn.execute("UPDATE workout_exercises SET duration_s=? WHERE id=?",
+                         (json.dumps([vals[0]] * r["sets"]), r["id"]))
+            fixed += 1
+        else:
+            skipped += 1
+    if fixed or skipped:
+        log.info("Hold times resized to the set count: %d fixed, %d left alone "
+                 "(values differ)", fixed, skipped)
 
 
 def _migrate_isometric_reps(conn: sqlite3.Connection) -> None:

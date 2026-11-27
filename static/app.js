@@ -124,11 +124,17 @@ function fmt_weight(wkg_json, wlbs_json, per_hand = false, stored_unit = null) {
   return `${str}&thinsp;${u}${hand}`;
 }
 
-function weight_to_input(w_json) {
-  if (!w_json) return '';
-  const vals = JSON.parse(w_json);
+// A per-set numeric array as the user would type it: one value when every set
+// matches, otherwise the whole list. Used for weights and hold times alike —
+// rendering "30,30,30" into the field made an edit write three sets' worth of
+// seconds onto a two-set entry.
+function _nums_to_input(json) {
+  if (!json) return '';
+  const vals = JSON.parse(json).map(v => v == null ? '' : v);
   return [...new Set(vals)].length === 1 ? String(vals[0]) : vals.join(', ');
 }
+
+function weight_to_input(w_json) { return _nums_to_input(w_json); }
 
 // The unit an entry was typed in — read straight off the row. Every weighted
 // entry carries it; bodyweight ones have nothing to label, so they read kg.
@@ -389,9 +395,7 @@ function tpl_exercise(ex = null) {
     ? (unit === 'lbs' ? esc(weight_to_input(ex.weight_lbs)) : esc(weight_to_input(ex.weight_kg)))
     : '';
   const iso = ex && !!_exercise_meta(ex.exercise_name)?.is_isometric;
-  const dur_val = ex && ex.duration_s
-    ? esc(JSON.parse(ex.duration_s).map(v => v == null ? '' : v).join(','))
-    : '';
+  const dur_val = ex ? esc(_nums_to_input(ex.duration_s)) : '';
   return `<form>
     <label>Übung
       <input type="text" name="exercise_name" list="exercises-datalist"
@@ -1040,21 +1044,23 @@ function _csv_count(s) {
 
 // A multi-value reps/weight list must have exactly one entry per set.
 // (A single value is fine — it applies to every set.) Throws on mismatch.
-function _validate_set_lengths(sets, reps_str, weight_str) {
-  const n  = parseInt(sets);
-  const rc = _csv_count(reps_str);
-  if (rc > 1 && rc !== n)
-    throw new Error(`Wiederholungen: ${rc} Werte, aber ${n} Sätze — Anzahl muss übereinstimmen.`);
-  const wc = _csv_count(weight_str);
-  if (wc > 1 && wc !== n)
-    throw new Error(`Gewicht: ${wc} Werte, aber ${n} Sätze — Anzahl muss übereinstimmen.`);
+function _validate_set_lengths(sets, reps_str, weight_str, duration_str) {
+  const n = parseInt(sets);
+  const check = (label, str) => {
+    const c = _csv_count(str);
+    if (c > 1 && c !== n)
+      throw new Error(`${label}: ${c} Werte, aber ${n} Sätze — Anzahl muss übereinstimmen.`);
+  };
+  check('Wiederholungen', reps_str);
+  check('Gewicht', weight_str);
+  check('Dauer', duration_str);
 }
 
 async function open_add_exercise(session_id) {
   await ensure_exercises_loaded();
   _hist_skip_session = session_id;
   open_modal('Übung hinzufügen', tpl_exercise(), async data => {
-    _validate_set_lengths(data.sets, data.reps_str, data.weight_str);
+    _validate_set_lengths(data.sets, data.reps_str, data.weight_str, data.duration_str);
     await api('POST', `/api/workouts/${session_id}/exercises`, data);
     await load_workouts();
     await load_exercise_catalog();
@@ -1068,7 +1074,7 @@ async function open_edit_exercise(exercise_id) {
   if (!found) return;
   _hist_skip_session = found.session.id;
   open_modal('Übung bearbeiten', tpl_exercise(found.exercise), async data => {
-    _validate_set_lengths(data.sets, data.reps_str, data.weight_str);
+    _validate_set_lengths(data.sets, data.reps_str, data.weight_str, data.duration_str);
     await api('PUT', `/api/exercises/${exercise_id}`, data);
     await load_workouts();
     await load_exercise_catalog();
