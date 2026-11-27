@@ -43,9 +43,16 @@ async function api(method, url, body) {
 // Reps: just the per-set numbers (sets column already shows the count)
 // [8,8,8,8] → "8"   |   [8,8,7,6] → "8, 8, 7, 6"
 function fmt_reps(reps_json) {
-  const reps   = JSON.parse(reps_json);
+  const reps = JSON.parse(reps_json || '[]');
+  if (!reps.length) return '&ndash;';          // isometric: held for time, not counted
   const unique = [...new Set(reps)];
   return unique.length === 1 ? String(reps[0]) : esc(reps.join(', '));
+}
+
+// "3×8", or just "3 Sätze" when the sets carry no rep count.
+function fmt_sets_reps(sets, reps_json) {
+  const reps = JSON.parse(reps_json || '[]');
+  return reps.length ? `${sets}×${fmt_reps(reps_json)}` : `${sets} Sätze`;
 }
 
 // Per-set hold times for isometric exercises: "30 s" or "30, 25, 20 s".
@@ -396,10 +403,10 @@ function tpl_exercise(ex = null) {
       <label>Sätze
         <input type="number" name="sets" value="${ex ? ex.sets : ''}" min="1" max="50" required>
       </label>
-      <label>Wiederholungen
+      <label id="ex-reps-box" style="display:${iso ? 'none' : 'block'}">Wiederholungen
         <input type="text" name="reps_str"
                value="${ex ? esc(reps_to_input(ex.reps_per_set)) : ''}"
-               placeholder="8  oder  8,8,7,6" required>
+               placeholder="8  oder  8,8,7,6" ${iso ? '' : 'required'}>
       </label>
     </div>
     <label>Gewicht &mdash; leer = Bodyweight</label>
@@ -458,8 +465,17 @@ function _art_pick(cb) {
 // showing the previous exercise while you were already looking at the new one.
 function on_ex_name_typed(input) {
   update_exercise_history(input.value);
+  const iso = !!_exercise_meta(input.value)?.is_isometric;
   const box = document.getElementById('ex-duration-box');
-  if (box) box.style.display = _exercise_meta(input.value)?.is_isometric ? 'block' : 'none';
+  if (box) box.style.display = iso ? 'block' : 'none';
+  // An isometric set is held for time — asking for reps only ever produced a 1.
+  const reps = document.getElementById('ex-reps-box');
+  if (reps) {
+    reps.style.display = iso ? 'none' : 'block';
+    const f = reps.querySelector('[name="reps_str"]');
+    if (iso) { f.value = ''; f.removeAttribute('required'); }
+    else     { f.setAttribute('required', ''); }
+  }
 }
 
 // Committing the name (blur or datalist pick) additionally prefills the fields.
@@ -484,7 +500,7 @@ function _prefill_from_last_entry(input) {
     return true;
   };
   fill('sets', last.sets);
-  fill('reps_str', last.reps_str);
+  if (!_exercise_meta(input.value)?.is_isometric) fill('reps_str', last.reps_str);
   fill('weight_str', last.weight_str);
   // The unit this exercise was last logged in becomes the default, whether or
   // not the weight itself got prefilled — unless the dropdown was touched.
@@ -504,7 +520,7 @@ function update_exercise_history(name) {
       if (ex.exercise_name.toLowerCase() !== clean) continue;
       rows.push(`<tr>
         <td style="white-space:nowrap">${fmt_de(s.date)}</td>
-        <td>${ex.sets}×${fmt_reps(ex.reps_per_set)}</td>
+        <td>${fmt_sets_reps(ex.sets, ex.reps_per_set)}</td>
         <td>${fmt_weight(ex.weight_kg, ex.weight_lbs, _is_per_hand(ex.exercise_name), ex.weight_unit)}</td>
       </tr>`);
     }
@@ -1853,7 +1869,8 @@ function _export_item_line(i) {
   const hold   = i.duration_s ? ` ${fmt_hold_times(i.duration_s)}` : '';
   const w = i.weight_str
     ? ` @${_plan_weight_disp(i)} ${row_unit(i.weight_unit)}${_is_per_hand(i.exercise_name) ? ' pro Seite' : ''}` : '';
-  return `${prefix}${i.sets}×${i.reps_str} ${i.exercise_name}${hold}${w}`;
+  const sr = i.reps_str ? `${i.sets}×${i.reps_str}` : `${i.sets} Sätze`;
+  return `${prefix}${sr} ${i.exercise_name}${hold}${w}`;
 }
 
 // Ausführungshinweise of an exercise as plain lines (one per sub-bullet).
@@ -2032,7 +2049,7 @@ function _plan_card(p) {
             </td>
             <td>${esc(i.exercise_name)} ${_hints_btn(i.exercise_name)}</td>
             <td>${i.sets}</td>
-            <td>${esc(i.reps_str)}</td>
+            <td>${i.reps_str ? esc(i.reps_str) : '&ndash;'}</td>
             <td>${_plan_weight_html(i)}</td>
             ${_ex_group_muscle_cells(i.exercise_name)}
             <td class="row-actions">

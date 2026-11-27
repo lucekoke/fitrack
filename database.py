@@ -163,7 +163,39 @@ def init_db() -> None:
         _migrate_round_nutrition(conn)
         _migrate_clear_stray_weight_unit(conn)
         _migrate_exercise_weight_unit(conn)
+        _migrate_isometric_reps(conn)
     log.debug("Database schema ready at %s", config.DB_PATH)
+
+
+def _migrate_isometric_reps(conn: sqlite3.Connection) -> None:
+    """Clear the placeholder rep count on sets that were held for time.
+
+    An isometric set has a duration, not a rep count, but the form used to
+    demand one and a 1 was typed to get past it. Those 1s are cleared to an
+    empty list.
+
+    Deliberately narrow: only rows that BOTH carry a duration and have every
+    rep equal to 1. An exercise can be flagged isometric in the catalog while
+    its older entries were genuinely logged as reps (Wandslides mit Band is
+    logged 2x10 and has no duration) — those keep their numbers.
+    """
+    done = conn.execute("SELECT value FROM settings WHERE key='isometric_reps_cleared_v1'").fetchone()
+    if done:
+        return
+    cleared = 0
+    for r in conn.execute(
+        "SELECT id, reps_per_set FROM workout_exercises "
+        "WHERE duration_s IS NOT NULL AND reps_per_set NOT IN ('[]', '')"
+    ).fetchall():
+        try:
+            reps = json.loads(r["reps_per_set"])
+        except (ValueError, TypeError):
+            continue
+        if reps and all(v == 1 for v in reps):
+            conn.execute("UPDATE workout_exercises SET reps_per_set='[]' WHERE id=?", (r["id"],))
+            cleared += 1
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('isometric_reps_cleared_v1', '1')")
+    log.info("Cleared placeholder reps on %d isometric entries", cleared)
 
 
 def _migrate_exercise_weight_unit(conn: sqlite3.Connection) -> None:

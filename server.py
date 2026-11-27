@@ -55,7 +55,10 @@ async def root():
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
-def _parse_reps(reps_str: str, sets: int) -> list[int]:
+def _parse_reps(reps_str: str | None, sets: int) -> list[int]:
+    """Empty → no reps at all: an isometric set is held for time, not counted."""
+    if not reps_str or not reps_str.strip():
+        return []
     parts = [p.strip() for p in reps_str.split(",") if p.strip()]
     if len(parts) == 1:
         return [int(parts[0])] * sets
@@ -92,7 +95,7 @@ def _lbs_to_kg(weight_lbs: list[float | None] | None) -> list[float | None] | No
 class ExerciseIn(BaseModel):
     exercise_name: str
     sets: int
-    reps_str: str
+    reps_str: str | None = None   # omitted for isometric holds
     weight_str: str | None = None
     weight_unit: str = "kg"   # "kg" or "lbs"
     comment: str | None = None
