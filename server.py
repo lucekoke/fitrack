@@ -66,22 +66,25 @@ def _parse_weight(weight_str: str | None, sets: int) -> list[float | None] | Non
     if not weight_str or not weight_str.strip():
         return None
     parts = [p.strip() for p in weight_str.split(",") if p.strip()]
-    # Two decimals: plate-loaded towers step in 1.25 kg, which 1 decimal ate.
+    # Stored exactly as typed — 6.25 on a cable tower is 6.25, not 6.2 or 6.3.
+    # Only the converted companion value below gets rounded.
     if len(parts) == 1:
-        return [round(float(parts[0]), 2)] * sets
-    return [round(float(p), 2) for p in parts]
+        return [float(parts[0])] * sets
+    return [float(p) for p in parts]
 
 
+# A converted weight is an approximation of the number actually typed, so it is
+# shown to one decimal; the unit it was entered in keeps full precision.
 def _kg_to_lbs(weight_kg: list[float | None] | None) -> list[float | None] | None:
     if weight_kg is None:
         return None
-    return [round(v * 2.20462, 2) if v is not None else None for v in weight_kg]
+    return [round(v * 2.20462, 1) if v is not None else None for v in weight_kg]
 
 
 def _lbs_to_kg(weight_lbs: list[float | None] | None) -> list[float | None] | None:
     if weight_lbs is None:
         return None
-    return [round(v / 2.20462, 2) if v is not None else None for v in weight_lbs]
+    return [round(v / 2.20462, 1) if v is not None else None for v in weight_lbs]
 
 
 # ── Pydantic models ────────────────────────────────────────────────────────
