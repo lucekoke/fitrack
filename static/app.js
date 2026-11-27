@@ -57,19 +57,34 @@ function fmt_hold_times(dur_json) {
 }
 
 // Weight: "100.0 kg (220.5 lbs)"  or  "BW"; per-hand weights marked "je Hand"
+// ─── Gewichtseinheit (global, nur Anzeige) ────────────────────────────────
+// Entry always stores BOTH kg and lbs; this only picks which one is shown.
+const KG_PER_LBS = 2.20462;
+
+function disp_unit() { return settings.weight_unit === 'lbs' ? 'lbs' : 'kg'; }
+
+// Convert a single value between units, rounded the way weights are stored.
+function conv_weight(v, from, to) {
+  if (v == null || from === to) return v;
+  return Math.round((to === 'lbs' ? v * KG_PER_LBS : v / KG_PER_LBS) * 100) / 100;
+}
+
+// Pick the stored array matching the display unit. Both are written on save,
+// so the fallback only matters for rows that predate that.
+function _disp_weight_json(wkg_json, wlbs_json) {
+  if (disp_unit() === 'lbs') return wlbs_json || wkg_json;
+  return wkg_json;
+}
+
 function fmt_weight(wkg_json, wlbs_json, per_hand = false) {
   // "pro Seite" describes how the exercise is performed, so it applies just as
   // much to a bodyweight or isometric entry as to a loaded one.
-  const hand  = per_hand ? ' <small>pro Seite</small>' : '';
+  const hand = per_hand ? ' <small>pro Seite</small>' : '';
   if (!wkg_json) return 'BW' + hand;
-  const kg  = JSON.parse(wkg_json);
-  const lbs = wlbs_json ? JSON.parse(wlbs_json) : null;
-  const kg_s  = [...new Set(kg)].length  === 1 ? String(kg[0])  : kg.join(', ');
-  if (lbs) {
-    const lbs_s = [...new Set(lbs)].length === 1 ? String(lbs[0]) : lbs.join(', ');
-    return `${kg_s}&thinsp;kg (${lbs_s}&thinsp;lbs)${hand}`;
-  }
-  return `${kg_s}&thinsp;kg${hand}`;
+  const u    = disp_unit();
+  const vals = JSON.parse(_disp_weight_json(wkg_json, wlbs_json));
+  const str  = [...new Set(vals)].length === 1 ? String(vals[0]) : vals.join(', ');
+  return `${str}&thinsp;${u}${hand}`;
 }
 
 function weight_to_input(w_json) {
@@ -78,10 +93,13 @@ function weight_to_input(w_json) {
   return [...new Set(vals)].length === 1 ? String(vals[0]) : vals.join(', ');
 }
 
-// Returns 'lbs' or 'kg' based on which stored value is "cleaner" (divisible by 0.5).
-// Prefers lbs on a tie (both clean or neither clean).
+// The unit an entry was typed in. Recorded on save since the two-decimal
+// change; the cleanliness guess below only covers rows written before that
+// (the migration backfilled them, so in practice it is never reached).
 function pick_weight_unit(ex) {
-  if (!ex || !ex.weight_kg) return 'kg';
+  if (!ex) return 'kg';
+  if (ex.weight_unit === 'kg' || ex.weight_unit === 'lbs') return ex.weight_unit;
+  if (!ex.weight_kg) return 'kg';
   const is_clean  = v => v === null || Math.round(v * 2) === v * 2;
   const all_clean = arr => arr.every(is_clean);
   const kg_clean  = all_clean(JSON.parse(ex.weight_kg));
@@ -297,7 +315,7 @@ modal.addEventListener('close', () => {
 const modal2 = document.getElementById('modal2');
 
 function open_modal2(title, body_html) {
-  // If already open (e.g. recipe picker → "Anpassen…"), swap the content in
+  // If already open (e.g. from the recipe picker), swap the content in
   // place. Closing first would queue an async `close` event that wipes the new
   // body after we set it — leaving an empty modal.
   const already = modal2.open;
@@ -350,7 +368,7 @@ function tpl_exercise(ex = null) {
       <input type="text" name="exercise_name" list="exercises-datalist"
              value="${ex ? esc(ex.exercise_name) : ''}"
              placeholder="z.B. Bankdrücken" required
-             onchange="on_ex_name_change(this)">
+             oninput="on_ex_name_typed(this)" onchange="on_ex_name_change(this)">
     </label>
     <div class="grid">
       <label>Sätze
@@ -367,7 +385,8 @@ function tpl_exercise(ex = null) {
       <input type="text" name="weight_str" value="${weight_val}"
              placeholder="100  oder  100,102.5,105,100"
              style="flex:1; width:auto; margin:0">
-      <select name="weight_unit" style="width:5.5rem; flex-shrink:0; margin:0">
+      <select name="weight_unit" style="width:5.5rem; flex-shrink:0; margin:0"
+              onchange="this.dataset.manual='1'">
         <option value="kg"  ${unit === 'kg'  ? 'selected' : ''}>kg</option>
         <option value="lbs" ${unit === 'lbs' ? 'selected' : ''}>lbs</option>
       </select>
@@ -412,12 +431,19 @@ function _art_pick(cb) {
   root.querySelector('#exdb-muscle-box').disabled = dehn.checked;
 }
 
-// Exercise chosen in the log form → refresh its history and reveal the duration
-// field for isometric exercises (held for time).
-function on_ex_name_change(input) {
+// Typing in the name field — including picking from the datalist — updates the
+// read-only bits live. `change` only fires on blur, which left the Verlauf
+// showing the previous exercise while you were already looking at the new one.
+function on_ex_name_typed(input) {
   update_exercise_history(input.value);
   const box = document.getElementById('ex-duration-box');
   if (box) box.style.display = _exercise_meta(input.value)?.is_isometric ? 'block' : 'none';
+}
+
+// Committing the name (blur or datalist pick) additionally prefills the fields.
+// That stays on `change` so a half-typed name cannot fill them in.
+function on_ex_name_change(input) {
+  on_ex_name_typed(input);
   _prefill_from_last_entry(input);
 }
 
@@ -437,11 +463,11 @@ function _prefill_from_last_entry(input) {
   };
   fill('sets', last.sets);
   fill('reps_str', last.reps_str);
-  // Only adopt the unit when the weight itself was prefilled.
-  if (fill('weight_str', last.weight_str)) {
-    const unit = form.querySelector('[name="weight_unit"]');
-    if (unit) unit.value = last.unit;
-  }
+  fill('weight_str', last.weight_str);
+  // The unit this exercise was last logged in becomes the default, whether or
+  // not the weight itself got prefilled — unless the dropdown was touched.
+  const unit = form.querySelector('[name="weight_unit"]');
+  if (unit && !unit.dataset.manual) unit.value = last.unit;
 }
 
 // Personal history of one exercise: when it was done and with which weights.
@@ -1804,7 +1830,7 @@ function _export_item_line(i) {
   const prefix = group ? `${group} - ` : '';
   const hold   = i.duration_s ? ` ${fmt_hold_times(i.duration_s)}` : '';
   const w = i.weight_str
-    ? ` @${i.weight_str} ${i.weight_unit}${_is_per_hand(i.exercise_name) ? ' pro Seite' : ''}` : '';
+    ? ` @${_plan_weight_disp(i)} ${disp_unit()}${_is_per_hand(i.exercise_name) ? ' pro Seite' : ''}` : '';
   return `${prefix}${i.sets}×${i.reps_str} ${i.exercise_name}${hold}${w}`;
 }
 
@@ -1818,8 +1844,8 @@ function _export_hint_lines(name) {
 // A logged workout exercise reshaped like a plan item, so both export
 // identically through _export_item_line().
 function _wx_as_plan_item(ex) {
-  const unit = pick_weight_unit(ex);
-  const raw  = unit === 'lbs' ? ex.weight_lbs : ex.weight_kg;
+  const unit = disp_unit();
+  const raw  = _disp_weight_json(ex.weight_kg, ex.weight_lbs);
   return {
     exercise_name: ex.exercise_name,
     sets:          ex.sets,
@@ -1922,10 +1948,23 @@ async function copy_export_text() {
 }
 
 // Weight cell for a plan row, mirroring fmt_weight() in the workout table.
+// A plan item stores its weight as typed text plus the unit it was typed in;
+// convert each value so plans follow the global display unit like logged sets.
+function _plan_weight_disp(i) {
+  const from = i.weight_unit === 'lbs' ? 'lbs' : 'kg';
+  const to   = disp_unit();
+  if (!i.weight_str) return '';
+  if (from === to) return i.weight_str;
+  return i.weight_str.split(',').map(p => {
+    const v = parseFloat(p.trim());
+    return isNaN(v) ? p.trim() : String(conv_weight(v, from, to));
+  }).join(', ');
+}
+
 function _plan_weight_html(i) {
   const hand = _is_per_hand(i.exercise_name) ? ' <small>pro Seite</small>' : '';
   if (!i.weight_str) return 'BW' + hand;
-  return `${esc(i.weight_str)}&thinsp;${esc(i.weight_unit || 'kg')}${hand}`;
+  return `${esc(_plan_weight_disp(i))}&thinsp;${esc(disp_unit())}${hand}`;
 }
 
 // A training plan is shown exactly like a logged workout: same card, same
@@ -2216,8 +2255,21 @@ async function load_settings() {
 }
 
 function open_targets_modal() {
-  open_modal('Tagesziele', `<form>
-    <label>Kalorien-Limit (kcal/Tag)
+  const u = disp_unit();
+  open_modal('Einstellungen', `<form>
+    <label>Gewichtseinheit (Anzeige)
+      <select name="weight_unit">
+        <option value="kg"  ${u === 'kg'  ? 'selected' : ''}>kg</option>
+        <option value="lbs" ${u === 'lbs' ? 'selected' : ''}>lbs</option>
+      </select>
+    </label>
+    <small style="color:var(--pico-muted-color);display:block;margin:-.6rem 0 1rem">
+      Gilt überall &mdash; Workouts, Trainingspläne, Körpergewicht, Export und Diagramme.
+      Eingetragen wird weiterhin in der Einheit, die du pro Übung wählst.
+    </small>
+    <hr style="margin:0 0 1rem">
+    <strong style="font-size:.9rem">Tagesziele</strong>
+    <label style="margin-top:.5rem">Kalorien-Limit (kcal/Tag)
       <input type="number" name="kcal_target" min="0" step="10"
              value="${esc(settings.kcal_target || '')}" placeholder="z.B. 2500 — leer = kein Ziel">
     </label>
@@ -2243,10 +2295,22 @@ function open_targets_modal() {
       protein_target: data.protein_target || null,
       carbs_target:   data.carbs_target   || null,
       fat_target:     data.fat_target     || null,
+      weight_unit:    data.weight_unit === 'lbs' ? 'lbs' : 'kg',
     });
     await load_settings();
+    render_all_weights();
     render_meals();
   });
+}
+
+// Switching the display unit touches every weight on screen, so redraw the
+// lot rather than hunting down individual cells.
+function render_all_weights() {
+  render_activities();
+  render_plans();
+  render_body_weight();
+  if (typeof render_analysis === 'function'
+      && !document.getElementById('tab-analysis').hidden) render_analysis();
 }
 
 // Soll/Ist balance row for one day.
@@ -3015,8 +3079,7 @@ async function open_add_recipe_to_meal(preselect_id = null) {
     <small id="ra-hint" style="color:var(--pico-muted-color)"></small>
     <div class="form-footer" style="flex-wrap:wrap;gap:.5rem;margin-top:.75rem">
       <button type="button" class="secondary outline" onclick="close_modal2()">Abbrechen</button>
-      <button type="button" class="secondary" style="width:auto" onclick="open_recipe_adapt()">Anpassen…</button>
-      <button type="button" style="width:auto" onclick="apply_recipe_to_meal()">Original hinzufügen</button>
+      <button type="button" style="width:auto" onclick="apply_recipe_to_meal()">Hinzufügen</button>
     </div>
   </div>`);
   on_recipe_select_change();
@@ -3035,6 +3098,14 @@ function on_recipe_select_change() {
 // Resolve the entered amount + unit-mode into a scale factor relative to the
 // stored recipe (1.0 = the recipe exactly as saved). Returns null if it can't
 // be computed (e.g. portions requested but the recipe defines none).
+// Show an inline error in the recipe-picker hint span (never alert() — over a
+// nested <dialog> that leaves the dialog inert) and focus the field at fault.
+function _ra_hint_error(hint_id, msg, focus_id) {
+  const h = document.getElementById(hint_id);
+  if (h) { h.textContent = msg; h.style.color = 'var(--pico-del-color)'; }
+  document.getElementById(focus_id)?.focus();
+}
+
 function _recipe_scale(r, mode, amount) {
   if (isNaN(amount) || amount <= 0) return null;
   if (mode === 'portion') {
@@ -3050,131 +3121,6 @@ function _recipe_scale(r, mode, amount) {
 // amounts and the portion count. NOTHING here is written back to the stored
 // recipe; the edited version is only scaled into the meal being logged. The
 // amount actually taken (grams or portions) is entered at the bottom.
-function open_recipe_adapt() {
-  const sel = document.getElementById('ra-select');
-  const r   = recipes.find(x => x.id === parseInt(sel.value));
-  if (!r) return;
-  const rows = r.items.map(i => _recipe_item_row_html(
-    i.food_name,
-    (i.unit_name && i.amount_units != null) ? i.amount_units : i.amount_grams,
-    (i.unit_name && i.amount_units != null)
-      ? i.unit_name
-      : _food_canonical_unit(_food_lookup(i.food_name)))).join('');
-  const portions = r.portions != null ? +r.portions : '';
-  open_modal2('Rezept anpassen: ' + r.name, `<div data-recipe-name="${esc(r.name)}">
-    <p style="font-size:.85rem;color:var(--pico-muted-color)">
-      Änderungen gelten nur für diesen Tag — das gespeicherte Rezept bleibt unverändert.
-    </p>
-    <label>Portionen (optional)<input type="number" id="ra-portions" step="any" min="0"
-           value="${portions}" placeholder="z.B. 4" oninput="update_adapt_hint()"></label>
-    <strong style="font-size:.9rem">Zutaten</strong>
-    <div style="overflow-x:auto;margin-top:.4rem">
-      <table style="font-size:.85rem;margin:0">
-        <thead><tr><th>Lebensmittel</th><th>Menge</th><th></th></tr></thead>
-        <tbody id="ra-adapt">${rows}</tbody>
-      </table>
-    </div>
-    <button type="button" class="secondary outline"
-            style="width:auto;font-size:.85rem;margin:.6rem 0 1rem"
-            onclick="add_adapt_item_row()">+ Zutat hinzufügen</button>
-    <hr style="margin:.25rem 0 .75rem">
-    <strong style="font-size:.9rem">Wie viel hast du genommen?</strong>
-    <div class="grid" style="margin:.4rem 0 .25rem">
-      <label style="margin:0">Menge
-        <input type="number" id="ra-adapt-amount" step="any" min="0" placeholder="z.B. 1"
-               oninput="update_adapt_hint()">
-      </label>
-      <label style="margin:0">Einheit
-        <select id="ra-adapt-mode" onchange="update_adapt_hint()">
-          <option value="portion">Portionen</option>
-          <option value="g">Gramm</option>
-        </select>
-      </label>
-    </div>
-    <small id="ra-adapt-hint" style="color:var(--pico-muted-color)"></small>
-    <div class="form-footer" style="margin-top:.75rem">
-      <button type="button" class="secondary outline" onclick="close_modal2()">Abbrechen</button>
-      <button type="button" onclick="apply_recipe_adapted()">Übernehmen</button>
-    </div>
-  </div>`);
-  document.getElementById('ra-adapt-mode').value = portions !== '' ? 'portion' : 'g';
-  update_adapt_hint();
-}
-
-function add_adapt_item_row() {
-  document.getElementById('ra-adapt').insertAdjacentHTML('beforeend', _recipe_item_row_html());
-  document.querySelector('#ra-adapt tr:last-child input').focus();
-}
-
-// Build the temporary (edited) recipe from the adapt dialog's current rows,
-// carrying one-time ingredients' hand-entered macros just like save_recipe.
-function _adapt_temp_recipe() {
-  const items = [...document.querySelectorAll('#ra-adapt tr')].map(row => {
-    const food  = row.querySelector('[name="ri-food"]').value.trim();
-    const grams = _recipe_row_grams(row);
-    const onetime = row.dataset.onetime === 'true' || !_food_lookup(food);
-    const num = n => { const v = row.querySelector(`[name="${n}"]`).value; return v === '' ? 0 : parseFloat(v); };
-    return {
-      food_name: food, amount_grams: grams,
-      kcal:      onetime ? num('ri-kcal')    : null,
-      protein_g: onetime ? num('ri-protein') : null,
-      carbs_g:   onetime ? num('ri-carbs')   : null,
-      fat_g:     onetime ? num('ri-fat')     : null,
-    };
-  }).filter(i => i.food_name && !isNaN(i.amount_grams) && i.amount_grams > 0);
-  const p = parseFloat(document.getElementById('ra-portions').value);
-  return { items, portions: isNaN(p) || p <= 0 ? null : p };
-}
-
-function update_adapt_hint() {
-  const hint = document.getElementById('ra-adapt-hint');
-  if (!hint) return;
-  hint.style.color = 'var(--pico-muted-color)';   // clear any inline error state
-  const tmp   = _adapt_temp_recipe();
-  const total = tmp.items.reduce((s, i) => s + i.amount_grams, 0);
-  const mode  = document.getElementById('ra-adapt-mode').value;
-  const amt   = parseFloat(document.getElementById('ra-adapt-amount').value);
-  const parts = [`Rezept gesamt: ${Math.round(total)} g`];
-  if (tmp.portions) parts.push(`${Math.round(tmp.portions * 10) / 10} Portion(en) · 1 Portion ≈ ${Math.round(total / tmp.portions)} g`);
-  const scale = _recipe_scale(tmp, mode, amt);
-  if (scale !== null) parts.push(`entnommen ≈ ${Math.round(total * scale)} g`);
-  else if (mode === 'portion' && !tmp.portions) parts.push('— bitte Portionen oben eintragen');
-  hint.textContent = parts.join(' · ');
-}
-
-// Show an inline error in a recipe-picker hint span (never alert() — see
-// apply_recipe_to_meal) and focus the field that needs input.
-function _ra_hint_error(hint_id, msg, focus_id) {
-  const h = document.getElementById(hint_id);
-  if (h) { h.textContent = msg; h.style.color = 'var(--pico-del-color)'; }
-  document.getElementById(focus_id)?.focus();
-}
-
-function apply_recipe_adapted() {
-  const rname = document.querySelector('#modal2-body [data-recipe-name]')?.dataset.recipeName;
-  const tmp   = _adapt_temp_recipe();
-  if (!tmp.items.length) { _ra_hint_error('ra-adapt-hint', 'Bitte mindestens eine Zutat angeben.', 'ra-adapt-amount'); return; }
-  const mode  = document.getElementById('ra-adapt-mode').value;
-  const amt   = parseFloat(document.getElementById('ra-adapt-amount').value);
-  const scale = _recipe_scale(tmp, mode, amt);
-  if (scale === null) {
-    _ra_hint_error('ra-adapt-hint', mode === 'portion'
-      ? 'Bitte Portionen eingeben (oben eine Portionenzahl hinterlegen).'
-      : 'Bitte Menge eingeben.', 'ra-adapt-amount');
-    return;
-  }
-  close_modal2();
-  _drop_blank_em_rows();
-  if (rname) _tag_recipe_name(rname);
-  const round1 = v => Math.round(v * 10) / 10;
-  for (const item of tmp.items) {
-    const amount = round1(item.amount_grams * scale);
-    const m = _recipe_item_macros(item, amount);
-    add_em_item_row(item.food_name, amount, m.kcal, m.protein, m.carbs, m.fat);
-  }
-  update_meal_name_placeholder();
-}
-
 function update_recipe_add_hint() {
   const sel  = document.getElementById('ra-select');
   const hint = document.getElementById('ra-hint');
@@ -4215,7 +4161,7 @@ function render_body_weight() {
     <tbody>${body_weight.map(w => `
       <tr>
         <td>${fmt_de(w.date)}</td>
-        <td>${w.weight_kg.toFixed(1)}&thinsp;kg</td>
+        <td>${conv_weight(w.weight_kg, 'kg', disp_unit()).toFixed(1)}&thinsp;${disp_unit()}</td>
         <td>${w.comment ? esc(w.comment) : '&ndash;'}</td>
         <td class="row-actions">
           <button class="outline secondary" onclick="open_edit_body_weight(${w.id})">&#9998;</button>
@@ -4231,8 +4177,9 @@ function tpl_body_weight(w = null) {
   return `<form>
     <div class="grid">
       <label>Datum<input type="date" name="date" value="${w ? esc(w.date) : today}" required></label>
-      <label>Gewicht (kg)
-        <input type="number" name="weight_kg" step="0.1" min="0" value="${w ? w.weight_kg : ''}" required>
+      <label>Gewicht (${disp_unit()})
+        <input type="number" name="weight_kg" step="0.1" min="0"
+               value="${w ? conv_weight(w.weight_kg, 'kg', disp_unit()) : ''}" required>
       </label>
     </div>
     <label>Kommentar (optional)
@@ -4246,9 +4193,10 @@ function tpl_body_weight(w = null) {
 }
 
 function _parse_body_weight_form(data) {
+  // The field is labelled in the display unit; storage is always kg.
   return {
     date:      data.date,
-    weight_kg: parseFloat(data.weight_kg),
+    weight_kg: conv_weight(parseFloat(data.weight_kg), disp_unit(), 'kg'),
     comment:   data.comment || null,
   };
 }
@@ -4271,7 +4219,7 @@ function open_edit_body_weight(id) {
 
 async function del_body_weight(id) {
   const w = body_weight.find(x => x.id === id);
-  if (!w || !confirm(`Gewichts-Eintrag vom ${fmt_de(w.date)} (${w.weight_kg} kg) löschen?`)) return;
+  if (!w || !confirm(`Gewichts-Eintrag vom ${fmt_de(w.date)} (${conv_weight(w.weight_kg, 'kg', disp_unit())} ${disp_unit()}) löschen?`)) return;
   await api('DELETE', `/api/body/weight/${id}`);
   await load_body();
 }
@@ -5075,28 +5023,20 @@ function _is_bodyweight(name) {
 
 // Unit the exercise was originally entered in: majority vote over its entries
 // (pick_weight_unit per entry); tie → unit of the most recent entry.
-function _series_unit(name) {
-  let kg = 0, lbs = 0, most_recent = null;
-  for (const s of workouts) {            // workouts are ordered newest-first
-    for (const ex of s.exercises) {
-      if (ex.exercise_name !== name || !_has_weight(ex)) continue;
-      const u = pick_weight_unit(ex);
-      if (most_recent === null) most_recent = u;
-      u === 'lbs' ? lbs++ : kg++;
-    }
-  }
-  if (lbs === kg) return most_recent || 'kg';
-  return lbs > kg ? 'lbs' : 'kg';
-}
+// Charts follow the global display unit, so switching it re-labels every plot
+// rather than each exercise keeping whichever unit it was mostly logged in.
+function _series_unit(_name) { return disp_unit(); }
 
-// Body weight: single-series line, latest entry per date, in kg.
+// Body weight: single-series line, latest entry per date, in the display unit.
 function _bodyweight_points() {
+  const u = disp_unit();
   const by_date = new Map();
-  for (const w of [...body_weight].reverse()) by_date.set(w.date, w.weight_kg);
+  for (const w of [...body_weight].reverse())
+    by_date.set(w.date, conv_weight(w.weight_kg, 'kg', u));
   const points = [...by_date.entries()]
     .map(([date, v]) => ({ date, avg: v, max: v }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  return { points, unit: 'kg', single: true };
+  return { points, unit: u, single: true };
 }
 
 // Weight progression for an exercise: max = heaviest set that day, avg =

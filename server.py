@@ -66,21 +66,22 @@ def _parse_weight(weight_str: str | None, sets: int) -> list[float | None] | Non
     if not weight_str or not weight_str.strip():
         return None
     parts = [p.strip() for p in weight_str.split(",") if p.strip()]
+    # Two decimals: plate-loaded towers step in 1.25 kg, which 1 decimal ate.
     if len(parts) == 1:
-        return [round(float(parts[0]), 1)] * sets
-    return [round(float(p), 1) for p in parts]
+        return [round(float(parts[0]), 2)] * sets
+    return [round(float(p), 2) for p in parts]
 
 
 def _kg_to_lbs(weight_kg: list[float | None] | None) -> list[float | None] | None:
     if weight_kg is None:
         return None
-    return [round(v * 2.20462, 1) if v is not None else None for v in weight_kg]
+    return [round(v * 2.20462, 2) if v is not None else None for v in weight_kg]
 
 
 def _lbs_to_kg(weight_lbs: list[float | None] | None) -> list[float | None] | None:
     if weight_lbs is None:
         return None
-    return [round(v / 2.20462, 1) if v is not None else None for v in weight_lbs]
+    return [round(v / 2.20462, 2) if v is not None else None for v in weight_lbs]
 
 
 # ── Pydantic models ────────────────────────────────────────────────────────
@@ -185,7 +186,8 @@ def add_exercise(session_id: int, body: ExerciseIn):
     wkg, wlbs = _resolve_weights(body.weight_str, body.weight_unit, body.sets)
     dur = _parse_weight(body.duration_str, body.sets)   # per-set seconds, same parsing
     ex_id = db.insert_workout_exercise(
-        session_id, body.exercise_name, body.sets, reps, wkg, wlbs, body.comment, dur
+        session_id, body.exercise_name, body.sets, reps, wkg, wlbs, body.comment, dur,
+        weight_unit=body.weight_unit if wkg is not None else None,
     )
     return {"id": ex_id}
 
@@ -196,7 +198,8 @@ def update_exercise(exercise_id: int, body: ExerciseIn):
     wkg, wlbs = _resolve_weights(body.weight_str, body.weight_unit, body.sets)
     dur = _parse_weight(body.duration_str, body.sets)
     db.update_workout_exercise(
-        exercise_id, body.exercise_name, body.sets, reps, wkg, wlbs, body.comment, dur
+        exercise_id, body.exercise_name, body.sets, reps, wkg, wlbs, body.comment, dur,
+        weight_unit=body.weight_unit if wkg is not None else None,
     )
     return {"ok": True}
 
@@ -339,6 +342,7 @@ class SettingsIn(BaseModel):
     protein_target: str | None = None   # daily protein goal (g)
     carbs_target: str | None = None     # daily carb limit (g)
     fat_target: str | None = None       # daily fat limit (g)
+    weight_unit: str | None = None      # "kg" or "lbs" — display only, global
 
 @app.get("/api/settings")
 def get_settings():

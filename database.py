@@ -162,7 +162,39 @@ def init_db() -> None:
         _migrate_food_estimated(conn)
         _migrate_round_nutrition(conn)
         _migrate_clear_stray_weight_unit(conn)
+        _migrate_exercise_weight_unit(conn)
     log.debug("Database schema ready at %s", config.DB_PATH)
+
+
+def _migrate_exercise_weight_unit(conn: sqlite3.Connection) -> None:
+    """Record which unit a weight was typed in, instead of guessing it later.
+
+    The UI used to infer this from whichever stored value looked "cleaner"
+    (divisible by 0.5). That misfires as soon as weights carry two decimals —
+    6.25 kg is not clean, so the guess flips to lbs. Existing rows are
+    backfilled once with that same heuristic, which is exactly what they were
+    being displayed as, so nothing changes for them.
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(workout_exercises)").fetchall()}
+    if "weight_unit" in cols:
+        return
+    conn.execute("ALTER TABLE workout_exercises ADD COLUMN weight_unit TEXT")
+
+    def _clean(vals: list) -> bool:
+        return all(v is None or round(v * 2) == v * 2 for v in vals)
+
+    rows = conn.execute(
+        "SELECT id, weight_kg, weight_lbs FROM workout_exercises WHERE weight_kg IS NOT NULL"
+    ).fetchall()
+    for r in rows:
+        try:
+            kg_clean = _clean(json.loads(r["weight_kg"]))
+            lbs_clean = _clean(json.loads(r["weight_lbs"])) if r["weight_lbs"] else False
+        except (ValueError, TypeError):
+            continue
+        unit = "kg" if (kg_clean and not lbs_clean) else "lbs"
+        conn.execute("UPDATE workout_exercises SET weight_unit=? WHERE id=?", (unit, r["id"]))
+    log.info("Backfilled weight_unit on %d workout exercises", len(rows))
 
 
 def _migrate_clear_stray_weight_unit(conn: sqlite3.Connection) -> None:
@@ -742,6 +774,7 @@ def insert_workout_exercise(
     weight_lbs: list[float | None] | None,
     comment: str | None,
     duration_s: list[float | None] | None = None,
+    weight_unit: str | None = None,
 ) -> int:
     with _connect() as conn:
         row = conn.execute(
@@ -750,14 +783,15 @@ def insert_workout_exercise(
         ).fetchone()
         cur = conn.execute("""
             INSERT INTO workout_exercises
-                (session_id, exercise_name, sets, reps_per_set, weight_kg, weight_lbs, comment, duration_s, sort_order)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (session_id, exercise_name, sets, reps_per_set, weight_kg, weight_lbs, comment, duration_s, sort_order, weight_unit)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (session_id, exercise_name, sets, json.dumps(reps_per_set),
               json.dumps(weight_kg) if weight_kg is not None else None,
               json.dumps(weight_lbs) if weight_lbs is not None else None,
               comment,
               json.dumps(duration_s) if duration_s is not None else None,
-              row["next"]))
+              row["next"],
+              weight_unit))
     _auto_upsert_exercise(exercise_name)
     return cur.lastrowid
 
@@ -902,7 +936,7 @@ def get_all_workout_sessions_full() -> list[dict]:
         result = []
         for s in sessions:
             exercises = conn.execute(
-                "SELECT id, exercise_name, sets, reps_per_set, weight_kg, weight_lbs, comment, duration_s "
+                "SELECT id, exercise_name, sets, reps_per_set, weight_kg, weight_lbs, comment, duration_s, weight_unit "
                 "FROM workout_exercises WHERE session_id=? ORDER BY sort_order, id",
                 (s["id"],)
             ).fetchall()
@@ -944,17 +978,19 @@ def update_workout_exercise(
     weight_lbs: list[float | None] | None,
     comment: str | None,
     duration_s: list[float | None] | None = None,
+    weight_unit: str | None = None,
 ) -> None:
     with _connect() as conn:
         conn.execute("""
             UPDATE workout_exercises
-            SET exercise_name=?, sets=?, reps_per_set=?, weight_kg=?, weight_lbs=?, comment=?, duration_s=?
+            SET exercise_name=?, sets=?, reps_per_set=?, weight_kg=?, weight_lbs=?, comment=?, duration_s=?, weight_unit=?
             WHERE id=?
         """, (exercise_name, sets, json.dumps(reps_per_set),
               json.dumps(weight_kg) if weight_kg is not None else None,
               json.dumps(weight_lbs) if weight_lbs is not None else None,
               comment,
               json.dumps(duration_s) if duration_s is not None else None,
+              weight_unit,
               exercise_id))
     _auto_upsert_exercise(exercise_name)
 

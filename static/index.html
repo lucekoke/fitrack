@@ -31,6 +31,8 @@
       <div class="section-header">
         <h2>Aktivitäten</h2>
         <div style="display:flex; gap:.5rem">
+          <button class="outline secondary" onclick="open_targets_modal()"
+                  title="Einstellungen (Gewichtseinheit, Tagesziele)">&#9881;</button>
           <button id="activities-export-btn" class="outline secondary" onclick="open_export_workouts()">&#8681; Export</button>
           <button id="activities-add-btn" onclick="open_new_activity()">+ Neue Aktivität</button>
         </div>
@@ -57,7 +59,7 @@
         <h2>Ernährung</h2>
         <div style="display:flex; gap:.5rem">
           <button id="meals-targets-btn" class="outline secondary" onclick="open_targets_modal()"
-                  title="Tagesziele (kcal-Limit, Protein-Soll)">&#9881; Ziele</button>
+                  title="Einstellungen (Gewichtseinheit, Tagesziele)">&#9881; Einstellungen</button>
           <button id="meals-export-btn" class="outline secondary" onclick="open_export_meals()">&#8681; Export</button>
           <button id="meals-add-btn" onclick="open_add_day()">+ Tag hinzufügen</button>
         </div>
@@ -189,6 +191,6 @@
     </article>
   </dialog>
 
-  <script src="/static/app.js?v=92"></script>
+  <script src="/static/app.js?v=93"></script>
 </body>
 </html>
