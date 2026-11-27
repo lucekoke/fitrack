@@ -61,7 +61,25 @@ function fmt_hold_times(dur_json) {
 // Entry always stores BOTH kg and lbs; this only picks which one is shown.
 const KG_PER_LBS = 2.20462;
 
-function disp_unit() { return settings.weight_unit === 'lbs' ? 'lbs' : 'kg'; }
+// 'kg' / 'lbs' convert everything; 'original' shows each entry in the unit it
+// was logged in, so a plot can mix the two.
+function disp_mode() {
+  const m = settings.weight_unit;
+  return (m === 'lbs' || m === 'original') ? m : 'kg';
+}
+
+// Unit for values that only ever had one (body weight is always stored in kg).
+function disp_unit() { return disp_mode() === 'lbs' ? 'lbs' : 'kg'; }
+
+// Unit a single entry is shown in, given the unit it was entered in.
+function row_unit(stored) {
+  const m = disp_mode();
+  if (m !== 'original') return m;
+  return stored === 'lbs' ? 'lbs' : 'kg';
+}
+
+// Axis label when a chart may carry both units at once.
+function axis_unit() { return disp_mode() === 'original' ? 'kg/lbs' : disp_mode(); }
 
 // Convert a single value between units, rounded the way weights are stored.
 function conv_weight(v, from, to) {
@@ -69,20 +87,20 @@ function conv_weight(v, from, to) {
   return Math.round((to === 'lbs' ? v * KG_PER_LBS : v / KG_PER_LBS) * 100) / 100;
 }
 
-// Pick the stored array matching the display unit. Both are written on save,
-// so the fallback only matters for rows that predate that.
-function _disp_weight_json(wkg_json, wlbs_json) {
-  if (disp_unit() === 'lbs') return wlbs_json || wkg_json;
+// Pick the stored array matching the unit this entry is shown in. Both are
+// written on save, so the fallback only matters for rows that predate that.
+function _disp_weight_json(wkg_json, wlbs_json, stored_unit) {
+  if (row_unit(stored_unit) === 'lbs') return wlbs_json || wkg_json;
   return wkg_json;
 }
 
-function fmt_weight(wkg_json, wlbs_json, per_hand = false) {
+function fmt_weight(wkg_json, wlbs_json, per_hand = false, stored_unit = null) {
   // "pro Seite" describes how the exercise is performed, so it applies just as
   // much to a bodyweight or isometric entry as to a loaded one.
   const hand = per_hand ? ' <small>pro Seite</small>' : '';
   if (!wkg_json) return 'BW' + hand;
-  const u    = disp_unit();
-  const vals = JSON.parse(_disp_weight_json(wkg_json, wlbs_json));
+  const u    = row_unit(stored_unit);
+  const vals = JSON.parse(_disp_weight_json(wkg_json, wlbs_json, stored_unit));
   const str  = [...new Set(vals)].length === 1 ? String(vals[0]) : vals.join(', ');
   return `${str}&thinsp;${u}${hand}`;
 }
@@ -483,7 +501,7 @@ function update_exercise_history(name) {
       rows.push(`<tr>
         <td style="white-space:nowrap">${fmt_de(s.date)}</td>
         <td>${ex.sets}×${fmt_reps(ex.reps_per_set)}</td>
-        <td>${fmt_weight(ex.weight_kg, ex.weight_lbs, _is_per_hand(ex.exercise_name))}</td>
+        <td>${fmt_weight(ex.weight_kg, ex.weight_lbs, _is_per_hand(ex.exercise_name), ex.weight_unit)}</td>
       </tr>`);
     }
   }
@@ -718,7 +736,7 @@ function _workout_card(s) {
             <td>${esc(ex.exercise_name)} ${_hints_btn(ex.exercise_name)}</td>
             <td>${ex.sets}</td>
             <td>${fmt_reps(ex.reps_per_set)}</td>
-            <td>${_is_isometric_ex(ex.exercise_name) && ex.duration_s ? esc(fmt_hold_times(ex.duration_s)) + ' &nbsp;' : ''}${fmt_weight(ex.weight_kg, ex.weight_lbs, _is_per_hand(ex.exercise_name))}</td>
+            <td>${_is_isometric_ex(ex.exercise_name) && ex.duration_s ? esc(fmt_hold_times(ex.duration_s)) + ' &nbsp;' : ''}${fmt_weight(ex.weight_kg, ex.weight_lbs, _is_per_hand(ex.exercise_name), ex.weight_unit)}</td>
             ${_ex_group_muscle_cells(ex.exercise_name)}
             <td class="row-actions">
               <button class="outline secondary" title="Kopieren" onclick="copy_exercise(${ex.id},${s.id})">&#10064;</button>
@@ -1830,7 +1848,7 @@ function _export_item_line(i) {
   const prefix = group ? `${group} - ` : '';
   const hold   = i.duration_s ? ` ${fmt_hold_times(i.duration_s)}` : '';
   const w = i.weight_str
-    ? ` @${_plan_weight_disp(i)} ${disp_unit()}${_is_per_hand(i.exercise_name) ? ' pro Seite' : ''}` : '';
+    ? ` @${_plan_weight_disp(i)} ${row_unit(i.weight_unit)}${_is_per_hand(i.exercise_name) ? ' pro Seite' : ''}` : '';
   return `${prefix}${i.sets}×${i.reps_str} ${i.exercise_name}${hold}${w}`;
 }
 
@@ -1844,8 +1862,8 @@ function _export_hint_lines(name) {
 // A logged workout exercise reshaped like a plan item, so both export
 // identically through _export_item_line().
 function _wx_as_plan_item(ex) {
-  const unit = disp_unit();
-  const raw  = _disp_weight_json(ex.weight_kg, ex.weight_lbs);
+  const unit = row_unit(ex.weight_unit);
+  const raw  = _disp_weight_json(ex.weight_kg, ex.weight_lbs, ex.weight_unit);
   return {
     exercise_name: ex.exercise_name,
     sets:          ex.sets,
@@ -1952,7 +1970,7 @@ async function copy_export_text() {
 // convert each value so plans follow the global display unit like logged sets.
 function _plan_weight_disp(i) {
   const from = i.weight_unit === 'lbs' ? 'lbs' : 'kg';
-  const to   = disp_unit();
+  const to   = row_unit(i.weight_unit);
   if (!i.weight_str) return '';
   if (from === to) return i.weight_str;
   return i.weight_str.split(',').map(p => {
@@ -1964,7 +1982,7 @@ function _plan_weight_disp(i) {
 function _plan_weight_html(i) {
   const hand = _is_per_hand(i.exercise_name) ? ' <small>pro Seite</small>' : '';
   if (!i.weight_str) return 'BW' + hand;
-  return `${esc(_plan_weight_disp(i))}&thinsp;${esc(disp_unit())}${hand}`;
+  return `${esc(_plan_weight_disp(i))}&thinsp;${esc(row_unit(i.weight_unit))}${hand}`;
 }
 
 // A training plan is shown exactly like a logged workout: same card, same
@@ -2255,17 +2273,20 @@ async function load_settings() {
 }
 
 function open_targets_modal() {
-  const u = disp_unit();
+  const u = disp_mode();
   open_modal('Einstellungen', `<form>
     <label>Gewichtseinheit (Anzeige)
       <select name="weight_unit">
-        <option value="kg"  ${u === 'kg'  ? 'selected' : ''}>kg</option>
-        <option value="lbs" ${u === 'lbs' ? 'selected' : ''}>lbs</option>
+        <option value="kg"       ${u === 'kg'       ? 'selected' : ''}>kg &mdash; alles in kg</option>
+        <option value="lbs"      ${u === 'lbs'      ? 'selected' : ''}>lbs &mdash; alles in lbs</option>
+        <option value="original" ${u === 'original' ? 'selected' : ''}>Original &mdash; wie eingetragen</option>
       </select>
     </label>
     <small style="color:var(--pico-muted-color);display:block;margin:-.6rem 0 1rem">
       Gilt überall &mdash; Workouts, Trainingspläne, Körpergewicht, Export und Diagramme.
       Eingetragen wird weiterhin in der Einheit, die du pro Übung wählst.
+      Bei <em>Original</em> steht jeder Eintrag in seiner eigenen Einheit; Diagramme
+      beschriften die Achse dann mit „kg/lbs" und zeigen den Wert ohne Umrechnung.
     </small>
     <hr style="margin:0 0 1rem">
     <strong style="font-size:.9rem">Tagesziele</strong>
@@ -2295,7 +2316,7 @@ function open_targets_modal() {
       protein_target: data.protein_target || null,
       carbs_target:   data.carbs_target   || null,
       fat_target:     data.fat_target     || null,
-      weight_unit:    data.weight_unit === 'lbs' ? 'lbs' : 'kg',
+      weight_unit:    ['lbs', 'original'].includes(data.weight_unit) ? data.weight_unit : 'kg',
     });
     await load_settings();
     render_all_weights();
@@ -5025,7 +5046,7 @@ function _is_bodyweight(name) {
 // (pick_weight_unit per entry); tie → unit of the most recent entry.
 // Charts follow the global display unit, so switching it re-labels every plot
 // rather than each exercise keeping whichever unit it was mostly logged in.
-function _series_unit(_name) { return disp_unit(); }
+function _series_unit(_name) { return axis_unit(); }
 
 // Body weight: single-series line, latest entry per date, in the display unit.
 function _bodyweight_points() {
@@ -5054,7 +5075,7 @@ function _weight_points(name) {
       const nsets = ex.sets || reps.length;
       let weights;
       if (_has_weight(ex)) {
-        const raw = unit === 'lbs' ? ex.weight_lbs : ex.weight_kg;
+        const raw = _disp_weight_json(ex.weight_kg, ex.weight_lbs, ex.weight_unit);
         weights = JSON.parse(raw).map(v => v ?? 0);   // BW sets within the entry → 0
       } else {
         weights = Array(nsets).fill(0);               // whole entry was bodyweight → 0
@@ -5129,7 +5150,7 @@ function _exercise_volume(ex, is_bw, unit, mult) {
   const reps = JSON.parse(ex.reps_per_set);
   if (is_bw) return reps.reduce((a, r) => a + (r || 0), 0);
   if (!_has_weight(ex)) return 0;
-  const raw = unit === 'lbs' ? ex.weight_lbs : ex.weight_kg;
+  const raw = _disp_weight_json(ex.weight_kg, ex.weight_lbs, ex.weight_unit);
   if (!raw) return 0;
   const w = JSON.parse(raw);
   let v = 0;
