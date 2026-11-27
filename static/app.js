@@ -513,21 +513,33 @@ function update_exercise_history(name) {
   const el = document.getElementById('ex-history');
   if (!el) return;
   const clean = (name || '').trim().toLowerCase();
+  // A hold is progressed by lasting longer, not by loading more, so the last
+  // column tracks whichever of the two this exercise is actually about.
+  const iso = _is_isometric_ex(name);
   const rows = [];
   for (const s of workouts) {                       // newest first already
     if (_hist_skip_session != null && s.id === _hist_skip_session) continue;
     for (const ex of s.exercises) {
       if (ex.exercise_name.toLowerCase() !== clean) continue;
+      const weight = fmt_weight(ex.weight_kg, ex.weight_lbs, _is_per_hand(ex.exercise_name), ex.weight_unit);
+      let last;
+      if (!iso) {
+        last = weight;
+      } else {
+        // Added weight is rare on a hold but must not vanish when it is there.
+        const hold = ex.duration_s ? esc(fmt_hold_times(ex.duration_s)) : '&ndash;';
+        last = ex.weight_kg ? `${hold} &nbsp;${weight}` : hold;
+      }
       rows.push(`<tr>
         <td style="white-space:nowrap">${fmt_de(s.date)}</td>
         <td>${fmt_sets_reps(ex.sets, ex.reps_per_set)}</td>
-        <td>${fmt_weight(ex.weight_kg, ex.weight_lbs, _is_per_hand(ex.exercise_name), ex.weight_unit)}</td>
+        <td>${last}</td>
       </tr>`);
     }
   }
   el.innerHTML = rows.length
     ? `<figure style="margin:0"><table style="font-size:.85rem;margin:0">
-         <thead><tr><th>Datum</th><th>Sätze×Reps</th><th>Gewicht</th></tr></thead>
+         <thead><tr><th>Datum</th><th>${iso ? 'Sätze' : 'Sätze×Reps'}</th><th>${iso ? 'Dauer' : 'Gewicht'}</th></tr></thead>
          <tbody>${rows.slice(0, 10).join('')}</tbody>
        </table></figure>${rows.length > 10 ? `<small style="color:var(--pico-muted-color)">… und ${rows.length - 10} ältere</small>` : ''}`
     : `<p style="color:var(--pico-muted-color);margin:0">${_hist_skip_session != null
