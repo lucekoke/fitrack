@@ -971,15 +971,16 @@ function copy_workout(session_id) {
 function _exercise_copy_payload(ex) {
   const unit = pick_weight_unit(ex);
   const raw  = unit === 'lbs' ? ex.weight_lbs : ex.weight_kg;
-  const w    = raw ? JSON.parse(raw) : null;
-  const dur  = ex.duration_s ? JSON.parse(ex.duration_s) : null;
+  // Collapse uniform lists the way the form does, so a copy carries "30"
+  // rather than "30,30" — the expanded form is what used to leave a stale
+  // third value behind when the copy was later dropped to fewer sets.
   return {
     exercise_name: ex.exercise_name,
     sets:          ex.sets,
-    reps_str:      JSON.parse(ex.reps_per_set).join(','),
-    weight_str:    w ? w.join(',') : null,
+    reps_str:      _nums_to_input(ex.reps_per_set),
+    weight_str:    raw ? _nums_to_input(raw) : null,
     weight_unit:   unit,
-    duration_str:  dur ? dur.map(v => v == null ? '' : v).join(',') : null,
+    duration_str:  _nums_to_input(ex.duration_s) || null,
     comment:       null,
   };
 }
