@@ -78,6 +78,10 @@ function row_unit(stored) {
   return stored === 'lbs' ? 'lbs' : 'kg';
 }
 
+// Charts either space points by real date, or put one slot per entry so the
+// gaps between sessions disappear. 'time' is the default.
+function plot_x_mode() { return settings.plot_x_axis === 'workout' ? 'workout' : 'time'; }
+
 // Axis label when a chart may carry both units at once.
 function axis_unit() { return disp_mode() === 'original' ? 'kg/lbs' : disp_mode(); }
 
@@ -2273,7 +2277,8 @@ async function load_settings() {
 }
 
 function open_targets_modal() {
-  const u = disp_mode();
+  const u  = disp_mode();
+  const xm = plot_x_mode();
   open_modal('Einstellungen', `<form>
     <label>Gewichtseinheit (Anzeige)
       <select name="weight_unit">
@@ -2287,6 +2292,16 @@ function open_targets_modal() {
       Eingetragen wird weiterhin in der Einheit, die du pro Übung wählst.
       Bei <em>Original</em> steht jeder Eintrag in seiner eigenen Einheit; Diagramme
       beschriften die Achse dann mit „kg/lbs" und zeigen den Wert ohne Umrechnung.
+    </small>
+    <label>Diagramm-Zeitachse
+      <select name="plot_x_axis">
+        <option value="time"    ${xm === 'time'    ? 'selected' : ''}>Echte Zeit &mdash; nach Datum</option>
+        <option value="workout" ${xm === 'workout' ? 'selected' : ''}>Pro Eintrag &mdash; gleichmäßig verteilt</option>
+      </select>
+    </label>
+    <small style="color:var(--pico-muted-color);display:block;margin:-.6rem 0 1rem">
+      „Echte Zeit" lässt Trainingspausen als Lücken sichtbar; „Pro Eintrag" setzt
+      jedes Workout gleich breit nebeneinander.
     </small>
     <hr style="margin:0 0 1rem">
     <strong style="font-size:.9rem">Tagesziele</strong>
@@ -2306,6 +2321,10 @@ function open_targets_modal() {
       <input type="number" name="fat_target" min="0" step="1"
              value="${esc(settings.fat_target || '')}" placeholder="z.B. 80 — leer = kein Ziel">
     </label>
+    <label>Schlaf-Soll (h/Nacht)
+      <input type="number" name="sleep_target" min="0" max="24" step="0.25"
+             value="${esc(settings.sleep_target || '')}" placeholder="z.B. 7.5 — leer = kein Ziel">
+    </label>
     <div class="form-footer">
       <button type="button" class="secondary outline" onclick="close_modal()">Abbrechen</button>
       <button type="submit">Speichern</button>
@@ -2317,6 +2336,8 @@ function open_targets_modal() {
       carbs_target:   data.carbs_target   || null,
       fat_target:     data.fat_target     || null,
       weight_unit:    ['lbs', 'original'].includes(data.weight_unit) ? data.weight_unit : 'kg',
+      sleep_target:   data.sleep_target || null,
+      plot_x_axis:    data.plot_x_axis === 'workout' ? 'workout' : 'time',
     });
     await load_settings();
     render_all_weights();
@@ -4956,8 +4977,12 @@ function render_analysis() {
     } else if (type === 'qualitaet') {
       render_line_chart(el, _sleep_score_points(), 'Schlafqualität', range);
     } else {
+      // Only Schlafdauer has a goal — a nightly minimum, drawn like the
+      // Ernährung targets.
+      const t = type === 'schlafdauer' ? parseFloat(settings.sleep_target) : NaN;
+      const target = (!isNaN(t) && t > 0) ? { value: t, label: 'Ziel' } : null;
       _render_bars(el, _range_bars(_sleep_metric_bars(type)),
-        _SLEEP_METRICS[type]?.label || 'Schlaf', empty, null, range);
+        _SLEEP_METRICS[type]?.label || 'Schlaf', empty, target, range);
     }
   } else if (area === 'koerper') {
     render_line_chart(el, _bodyweight_points(), 'Körpergewicht', ana_x_range || undefined);
@@ -4968,7 +4993,7 @@ function render_analysis() {
       const is_group = ser.startsWith('mg:');
       const what = ser.slice(3);
       render_stacked_bars(el, _range_bars(_stacked_sets(ser)),
-        `Sätze pro Workout — ${is_group ? 'Gruppe' : 'Muskel'}: ${esc(what)}`);
+        `Sätze pro Workout — ${is_group ? 'Gruppe' : 'Muskel'}: ${esc(what)}`, range);
     }
   } else if (!ser.startsWith('ex:')) {
     el.innerHTML = '<p class="empty">Bitte eine Übung wählen.</p>';
@@ -5318,7 +5343,7 @@ function _render_bars(el, res, caption, empty_msg, target = null, x_range = null
      <text x="${left - 8}" y="${Y(v) + 4}" text-anchor="end" class="ana-tick">${v}</text>`).join('');
 
   // Per-bar centre x + bar width, and which bars get an x-axis date label.
-  const time_axis = x_range && bars.every(b => b.date);
+  const time_axis = plot_x_mode() === 'time' && x_range && bars.every(b => b.date);
   let center, bw, show_lbl;
   if (time_axis) {
     const t     = d => new Date(d + 'T00:00:00').getTime();
@@ -5419,7 +5444,7 @@ function _render_sleep_overview(el, res, empty_msg, x_range = null) {
 
   // Same proportional date axis as the other bar charts.
   const n = bars.length;
-  const time_axis = x_range && bars.every(b => b.date);
+  const time_axis = plot_x_mode() === 'time' && x_range && bars.every(b => b.date);
   let center, bw, show_lbl;
   if (time_axis) {
     const t     = d => new Date(d + 'T00:00:00').getTime();
@@ -5513,7 +5538,7 @@ const ANA_OTHER = '#898781';
 
 // Stacked bar chart: one bar per workout, segments coloured by exercise.
 // res = { bars:[{label,date,total,segments}], series:[{key,label,color}], unit }.
-function render_stacked_bars(el, res, caption) {
+function render_stacked_bars(el, res, caption, x_range = null) {
   const { bars, series, unit } = res;
   if (!bars || !bars.length || !series.length) {
     el.innerHTML = '<p class="empty">Keine Daten für diese Auswahl vorhanden.</p>';
@@ -5526,15 +5551,45 @@ function render_stacked_bars(el, res, caption) {
   const Y = v => top + ih - (v / y_max) * ih;
 
   const n    = bars.length;
-  const slot = iw / n;
-  const bw   = Math.min(slot * 0.62, 64);
   const grid = ticks.map(v =>
     `<line x1="${left}" y1="${Y(v)}" x2="${left + iw}" y2="${Y(v)}" stroke="var(--ana-grid)" stroke-width="1"/>
      <text x="${left - 8}" y="${Y(v) + 4}" text-anchor="end" class="ana-tick">${v}</text>`).join('');
-  const lbl_every = Math.ceil(n / 12);
+
+  // Same date axis as the single-series bars, so Muskelgruppe lines up with
+  // every other chart instead of spacing workouts evenly.
+  const time_axis = plot_x_mode() === 'time' && x_range && bars.every(b => b.date);
+  let center, bw, show_lbl;
+  if (time_axis) {
+    const t     = d => new Date(d + 'T00:00:00').getTime();
+    const t_min = t(x_range.min), t_max = t(x_range.max);
+    const span  = Math.max(t_max - t_min, 1);
+    const raw   = b => left + ((t(b.date) - t_min) / span) * iw;
+    if (n === 1) {
+      bw = Math.min(64, iw * 0.3);
+      center = () => left + iw / 2;
+    } else {
+      const xs = bars.map(raw).sort((a, b) => a - b);
+      let gap = Infinity;
+      for (let i = 1; i < xs.length; i++) gap = Math.min(gap, xs[i] - xs[i - 1]);
+      bw = Math.max(6, Math.min(gap * 0.7, 56));
+      const pad = bw, inner = Math.max(iw - 2 * pad, 1);
+      center = b => left + pad + ((t(b.date) - t_min) / span) * inner;
+    }
+    const n_lbl = Math.min(6, n);
+    const lbl_ix = new Set(Array.from({ length: n_lbl },
+      (_, i) => Math.round(i * (n - 1) / Math.max(n_lbl - 1, 1))));
+    show_lbl = i => lbl_ix.has(i);
+  } else {
+    const slot = iw / n;
+    bw = Math.min(slot * 0.62, 64);
+    center = (_b, i) => left + i * slot + slot / 2;
+    const lbl_every = Math.ceil(n / 12);
+    show_lbl = i => i % lbl_every === 0;
+  }
 
   const svg_bars = bars.map((b, i) => {
-    const x = left + i * slot + (slot - bw) / 2;
+    const cx = center(b, i);
+    const x  = Math.max(left, Math.min(cx - bw / 2, left + iw - bw));
     let acc = 0;                                  // running total from the baseline up
     const segs = series.filter(s => b.segments[s.key]).map(s => {
       const val = b.segments[s.key];
@@ -5544,8 +5599,8 @@ function render_stacked_bars(el, res, caption) {
       return `<rect x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}"
                     fill="${s.color}" rx="2"><title>${fmt_de(b.date)} · ${esc(s.label)}: ${val} Sätze</title></rect>`;
     }).join('');
-    const lbl = i % lbl_every === 0
-      ? `<text x="${left + i * slot + slot / 2}" y="${top + ih + 22}" text-anchor="middle" class="ana-tick">${esc(b.label)}</text>` : '';
+    const lbl = show_lbl(i)
+      ? `<text x="${cx.toFixed(1)}" y="${top + ih + 22}" text-anchor="middle" class="ana-tick">${esc(b.label)}</text>` : '';
     const tot = (n <= 14 && b.total > 0)
       ? `<text x="${x + bw / 2}" y="${(Y(b.total) - 5).toFixed(1)}" text-anchor="middle" class="ana-endlabel">${b.total}</text>` : '';
     return segs + lbl + tot;
@@ -5618,12 +5673,14 @@ function render_line_chart(el, res, label, x_range) {
   const ticks  = _nice_ticks(Math.min(...vals), Math.max(...vals));
   const y_min  = ticks[0], y_max = ticks[ticks.length - 1];
 
+  const by_slot = plot_x_mode() === 'workout';
   const X = t => left + ((t - t_min) / t_span) * iw;
+  const X_slot = i => pts.length === 1 ? left + iw / 2 : left + (i / (pts.length - 1)) * iw;
   const Y = v => top + ih - ((v - y_min) / (y_max - y_min || 1)) * ih;
 
   const px = pts.map((p, i) => ({
     ...p,
-    x:  (pts.length === 1 && !x_range) ? left + iw / 2 : X(ts[i]),
+    x:  by_slot ? X_slot(i) : ((pts.length === 1 && !x_range) ? left + iw / 2 : X(ts[i])),
     ym: Y(p.max),
     ya: Y(p.avg),
   }));

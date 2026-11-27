@@ -342,7 +342,9 @@ class SettingsIn(BaseModel):
     protein_target: str | None = None   # daily protein goal (g)
     carbs_target: str | None = None     # daily carb limit (g)
     fat_target: str | None = None       # daily fat limit (g)
-    weight_unit: str | None = None      # "kg" or "lbs" — display only, global
+    weight_unit: str | None = None      # "kg", "lbs" or "original" — display only
+    sleep_target: str | None = None     # nightly sleep goal in hours
+    plot_x_axis: str | None = None      # "time" or "workout" — chart x-axis
 
 @app.get("/api/settings")
 def get_settings():
